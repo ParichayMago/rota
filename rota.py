@@ -19,6 +19,7 @@ gap is a gap and whose extra shift would cover it.
 """
 
 import argparse
+import difflib
 import random
 import sys
 import textwrap
@@ -76,6 +77,8 @@ def read_cafe_file(path, week):
     lines = split_into_sections(path)
     shifts, needs, staff = {}, {}, {}
     role_first_needed = {}  # role -> line number, for error messages
+    jobs_named = set()  # every job [needs] mentions, whatever the week
+    listed_on = {}  # staff name -> line number
 
     def for_each_line(section, handle):
         for number, key, rest in lines[section]:
@@ -100,8 +103,10 @@ def read_cafe_file(path, week):
                 raise Problem(f"expected a number and one job, like '2 floor', not '{part.strip()}'")
             role = role[0] if role else None
             wanted[role] = wanted.get(role, 0) + whole_number(count)
-            if role and wanted[role]:
-                role_first_needed.setdefault(role, number)
+            if role:
+                jobs_named.add(role)
+                if wanted[role]:
+                    role_first_needed.setdefault(role, number)
         for word in day_words:
             for day in days_meant(word, week):
                 needs[day, shift] = wanted  # a later line replaces an earlier one
@@ -111,6 +116,7 @@ def read_cafe_file(path, week):
             raise Problem(f"{key} is listed twice")
         roles, *extras = rest.split(",")
         person = staff[key] = Person(key, roles.lower().split())
+        listed_on[key] = number
         for extra in extras:
             first, _, others = extra.strip().partition(" ")
             if first.lower() == "max":
@@ -134,9 +140,28 @@ def read_cafe_file(path, week):
     for section, found in [("shifts", shifts), ("needs", needs), ("staff", staff)]:
         if not found:
             raise Problem(f"{path}: nothing under [{section}]")
-    for role, number in role_first_needed.items():
-        if not any(role in person.roles for person in staff.values()):
-            raise Problem(f"{path}, line {number}: nobody in [staff] can do '{role}'")
+
+    # Jobs that [needs] and [staff] don't agree on are almost always misspelt.
+    # A misspelt staff job would otherwise just leave that person with no
+    # shifts. Staff jobs aren't checked when [needs] only gives head counts.
+    nobody_does = {role: number for role, number in role_first_needed.items()
+                   if not any(role in person.roles for person in staff.values())}
+    known = sorted(jobs_named)
+    for person in staff.values():
+        for role in person.roles:
+            if known and role not in known:
+                where = f"{path}, line {listed_on[person.name]}: {person.name} does '{role}'"
+                close = difflib.get_close_matches(role, known, 1)
+                if close and close[0] in nobody_does:
+                    raise Problem(f"{where}, but line {nobody_does[close[0]]} asks for "
+                                  f"'{close[0]}', which nobody does. One of them is misspelt.")
+                hint = f"Did you mean '{close[0]}'?" if close else f"The jobs there are: {', '.join(known)}."
+                raise Problem(f"{where}, but nothing in [needs] asks for that. {hint}")
+    staff_jobs = sorted({role for person in staff.values() for role in person.roles})
+    for role, number in nobody_does.items():
+        close = difflib.get_close_matches(role, staff_jobs, 1)
+        hint = f". Did you mean '{close[0]}'?" if close else ""
+        raise Problem(f"{path}, line {number}: nobody in [staff] can do '{role}'{hint}")
     return shifts, needs, staff
 
 

@@ -58,7 +58,8 @@ Once someone agrees, add 1 to their max in the file and run again. Each extra
 shift covers one gap. The rota is worked out afresh, so their extra shift may
 land on a different day from the gap.
 
-Mistakes in the file are reported with the line number.
+Mistakes in the file are reported with the line number. That includes a
+misspelt job: one on a staff line that nothing in `[needs]` asks for.
 
 ## Changing it
 

@@ -149,13 +149,24 @@ class ReadingTheFile(unittest.TestCase):
         read(good)
         mistakes = {
             "[shifts]\nopen: 9-5\n[needs]\nmon close: 1 floor\n[staff]\nAnn: floor\n": "line 4: 'close'",
-            "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 flor\n[staff]\nAnn: floor\n": "line 4: nobody",
+            "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 floor, 1 chef\n[staff]\nAnn: floor\n":
+                "line 4: nobody in [staff] can do 'chef'",
+            "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 floor\ntue open: 1 flor\n[staff]\nAnn: floor\n":
+                "line 5: nobody in [staff] can do 'flor'. Did you mean 'floor'?",
+            "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 flor\n[staff]\nAnn: floor\n":
+                "line 6: Ann does 'floor', but line 4 asks for 'flor', which nobody does. "
+                "One of them is misspelt.",
             "[shifts]\nopen: 9-5\n[needs]\nmno open: 1 floor\n[staff]\nAnn: floor\n": "line 4: 'mno'",
             "[shifts]\nopen: 9-5\n[needs]\nopen: 1 floor\n[staff]\nAnn: floor\n": "line 4: say which days",
             "[shifts]\nopen: 9-5\n[needs]\nmon open: two floor\n[staff]\nAnn: floor\n": "line 4: expected a number",
             "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 front of house\n[staff]\nAnn: floor\n": "line 4: expected a number and one job",
             "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 floor,\n[staff]\nAnn: floor\n": "line 4: expected a number",
             good + "Ann: floor\n": "line 7: Ann is listed twice",
+            good + "Bo: Flor, max 2\n":
+                "line 7: Bo does 'flor', but nothing in [needs] asks for that. Did you mean 'floor'?",
+            good + "Bo: floor keyholder\n":
+                "line 7: Bo does 'keyholder', but nothing in [needs] asks for that. "
+                "The jobs there are: floor.",
             good + "Bo: floor, 4\n": "line 7: expected 'max 4'",
             good + "Bo: floor, max lots\n": "line 7: expected a number",
             good + "Bo: floor, off\n": "line 7: say when",
@@ -172,6 +183,22 @@ class ReadingTheFile(unittest.TestCase):
                 with self.assertRaises(rota.Problem) as caught:
                     read(text)
                 self.assertIn(expected, str(caught.exception))
+
+    def test_a_job_counts_as_asked_for_whichever_week_or_number_asks_for_it(self):
+        _, _, staff = read("""
+            [shifts]
+            open: 9-5
+            [needs]
+            mon open: 1 floor, 0 kitchen
+            2027-01-01 open: 1 santa
+            [staff]
+            Ann: floor kitchen santa
+        """)
+        self.assertEqual(staff["Ann"].roles, ["floor", "kitchen", "santa"])
+
+    def test_staff_jobs_are_not_checked_when_needs_are_only_head_counts(self):
+        _, _, staff = read("[shifts]\nopen: 9-5\n[needs]\nmon open: 2\n[staff]\nAnn: floor\n")
+        self.assertEqual(staff["Ann"].roles, ["floor"])
 
     def test_missing_file(self):
         with self.assertRaises(rota.Problem) as caught:
@@ -299,7 +326,6 @@ class WorkingOutTheRota(unittest.TestCase):
             [staff]
             Ann: floor
             Bo: floor, off sat
-            Cy: kitchen
         """)
         gaps = rota.make_rota(needs, staff, random.Random(1))
         self.assertEqual([len(helpers) for helpers in gaps.values()], [0, 0])
