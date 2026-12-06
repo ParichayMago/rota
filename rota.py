@@ -11,9 +11,9 @@ The rules:
   * every shift gets the people it needs, each doing a job they can do
   * nobody works when they are off, twice in one day, or more than their max
   * shifts are shared out so everyone gets a similar fraction of their max
-  * if there aren't enough people, the shifts listed under [if short] go
-    short first, then the shifts that need the fewest people, and the gaps
-    are spread out rather than piled onto one shift
+  * if there aren't enough people, the shifts and jobs listed under
+    [if short] go short first, then the shifts that need the fewest people,
+    and the gaps are spread out rather than piled onto one shift
 
 The same file and week always give the same rota. Different weeks are
 shuffled differently, so the same people don't get the same days every week.
@@ -87,7 +87,8 @@ def read_cafe_file(path, week):
     shifts: {shift name: hours as written}, in file order
     needs:  {(date, shift name): {role or None: how many}}
     staff:  {name: Person}, in file order
-    short_first: [set of (date, shift name)], the [if short] lines in file order
+    short_first: [(set of (date, shift name), role or None for any)], the
+            [if short] lines in file order
     """
     lines = split_into_sections(path)
     shifts, needs, staff, short_first = {}, {}, {}, []
@@ -148,10 +149,22 @@ def read_cafe_file(path, week):
             staff[key].off |= off_times(part, week, shifts)
 
     def if_short_line(number, key, rest):
+        example = " ".join(["mon-fri", next(iter(shifts)), *sorted(jobs_named)[:1]])
         if rest:
-            raise Problem("just the days and the shift here, e.g. "
-                          f"'mon-fri {next(iter(shifts))}', with no colon")
-        short_first.append(off_times(key, week, shifts))
+            raise Problem(f"no colon here, just days, a shift and a job, like '{example}'")
+        words = words_of(key)
+        role = words.pop() if words and words[-1] in jobs_named else None
+        try:
+            if any(word in shifts for word in words[:-1]):  # something follows the shift
+                raise Problem(f"'{words[-1]}' is not one of the jobs in [needs]")
+            if words or not role:
+                times = off_times(" ".join(words), week, shifts)
+            else:  # only a job: that job on any shift
+                times = {(day, shift) for day in week for shift in shifts}
+        except Problem as problem:
+            raise Problem(f"{problem}. A line here is days, then a shift, then a job, like "
+                          f"'{example}'; any of the three can be left out") from None
+        short_first.append((times, role))
 
     for_each_line("shifts", shift_line)
     for_each_line("needs", needs_line)
@@ -298,8 +311,8 @@ def fill_order(slots, short_first):
     that came before it here, so any gaps end up as late in this order as
     they can. From the back, that is from first to go short:
 
-      1. shifts on the earliest [if short] line, then the next line, and so
-         on, then the shifts not listed there
+      1. slots matching the earliest [if short] line, then the next line,
+         and so on, then the slots matching none of them
       2. within those, the shifts that need the fewest people that day
       3. within those, one slot from each shift before a second from any of
          them, and on each shift a job with two people before a job with one
@@ -316,7 +329,8 @@ def fill_order(slots, short_first):
 
     def give_up(slot):
         time = (slot.day, slot.shift)
-        line = next((n for n, times in enumerate(short_first) if time in times), len(short_first))
+        line = next((n for n, (times, role) in enumerate(short_first)
+                     if time in times and role in (None, slot.role)), len(short_first))
         return (line, len(same_shift[time]), turn[slot])
 
     return sorted(slots, key=give_up, reverse=True)

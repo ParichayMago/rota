@@ -178,7 +178,13 @@ class ReadingTheFile(unittest.TestCase):
             good + "Bo: floor, max lots\n": "line 7: expected a number",
             good + "Bo: floor, off\n": "line 7: say which days",
             good + "[if short]\nmno open\n": "line 8: 'mno' is not a day",
-            good + "[if short]\nmon open: 1 floor\n": "line 8: just the days and the shift here",
+            good + "[if short]\nmon open: 1 floor\n":
+                "line 8: no colon here, just days, a shift and a job, like 'mon-fri open floor'",
+            good + "[if short]\nmon open flor\n":
+                "line 8: 'flor' is not one of the jobs in [needs]. A line here is days, then a "
+                "shift, then a job, like 'mon-fri open floor'; any of the three can be left out",
+            good + "[if short]\nmon flor\n": "line 8: 'flor' is not a day",
+            good + "[if short]\nfloor mon\n": "line 8: 'floor' is not a day",
             good + "Bo: floor, off mon, tue\n": "line 7: expected 'max 4'",
             good + "[time off]\nann: 2026-12-09\n": "line 8: nobody called 'ann'",
             good + "[time off]\nAnn: 9/12\n": "line 8: '9/12' is not a day",
@@ -374,20 +380,27 @@ class WorkingOutTheRota(unittest.TestCase):
     def test_if_short_lines_are_read_in_order(self):
         *_, short_first = read_all("""
             [if short]
-            mon-tue close
+            mon-tue close Floor
             sat
             2026-12-09 open
+            sun barista
+            close floor
+            barista
             [shifts]
             open: 7-12
             close: 12-5
             [needs]
-            mon open: 1
+            mon open: 1, 1 floor, 1 barista
             [staff]
-            Ann:
+            Ann: floor barista
         """)
-        self.assertEqual(short_first, [{(MON, "close"), (TUE, "close")},
-                                       {(SAT, "open"), (SAT, "close")},
-                                       {(WED, "open")}])
+        everything = {(day, shift) for day in WEEK for shift in ("open", "close")}
+        self.assertEqual(short_first, [({(MON, "close"), (TUE, "close")}, "floor"),
+                                       ({(SAT, "open"), (SAT, "close")}, None),
+                                       ({(WED, "open")}, None),
+                                       ({(SUN, "open"), (SUN, "close")}, "barista"),
+                                       ({(day, "close") for day in WEEK}, "floor"),
+                                       (everything, "barista")])
         self.assertEqual(read_all("[shifts]\nopen: 9-5\n[needs]\nmon open: 1\n[staff]\nAnn:\n")[3], [])
 
     # A cafe that is two people short every week: 9 shifts to fill and 7 on offer.
@@ -428,6 +441,39 @@ class WorkingOutTheRota(unittest.TestCase):
             self.assertEqual(gaps, [(TUE, "close"), (TUE, "open")])
         for gaps in self.short_weeks("[if short]\nwed close\nmon open\nsat\n"):
             self.assertEqual(gaps, [(MON, "open"), (WED, "close")])
+
+    def test_a_job_listed_under_if_short_goes_short_before_the_others_on_its_shift(self):
+        text = """
+            [shifts]
+            open: 7-12
+            close: 12-5
+            [needs]
+            mon-fri open: 1 barista, 1 floor
+            mon-fri close: 1 barista, 1 floor
+            sat open: 2 barista, 2 floor
+            [staff]
+            Ann: barista floor
+            Bo: barista floor
+            Cy: barista floor
+            Di: barista floor, max 4
+            Ed: barista, max 3
+            [if short]
+        """
+        # 24 wanted and 22 on offer. Either job could go short: everyone can make coffee.
+        for seed in range(25):
+            for lines, expected in [
+                ("mon-fri close floor\nmon-fri close", {("close", "floor")}),
+                ("mon-fri close barista", {("close", "barista")}),
+                ("floor", {("open", "floor"), ("close", "floor")}),
+                ("mon-fri close", {("close", "floor"), ("close", "barista")}),
+            ]:
+                shifts, needs, staff, short_first = read_all(text + lines)
+                gaps = rota.make_rota(needs, staff, random.Random(seed), short_first)
+                check_rules(self, needs, staff, gaps)
+                self.assertEqual(len(gaps), 2)
+                self.assertLessEqual({(gap.shift, gap.role) for gap in gaps}, expected, lines)
+                self.assertNotIn(SAT, [gap.day for gap in gaps])
+                self.assertEqual(len({(gap.day, gap.shift) for gap in gaps}), 2, "both on one shift")
 
     def test_a_listed_shift_is_still_covered_when_going_short_there_would_not_help(self):
         # Ann is the only one free on Monday, and Monday is all Ann can do,
@@ -482,23 +528,23 @@ class WorkingOutTheRota(unittest.TestCase):
                     f"P{n}", dice.sample(roles, dice.randint(1, 3)), dice.randint(1, 5), off)
             times = list(needs)
             dice.shuffle(times)
-            short_first = [set(times[:4]), set(times[4:9])]
+            short_first = [(set(times[:6]), "floor"), (set(times[4:9]), None), (set(times), "kitchen")]
             gaps = rota.make_rota(needs, staff, random.Random(attempt), short_first)
             check_rules(self, needs, staff, gaps)
             short_weeks += bool(gaps)
 
-            def headcount(time):
-                return sum(needs[time].values())
+            def protection(time, role):
+                line = next((n for n, (listed, job) in enumerate(short_first)
+                             if time in listed and job in (None, role)), 3)
+                return (line, sum(needs[time].values()))
 
-            def protection(time):
-                line = next((n for n, listed in enumerate(short_first) if time in listed), 2)
-                return (line, headcount(time))
-
-            for level in sorted(set(map(protection, times))):
-                kept = [time for time in times if protection(time) >= level]
-                wanted = sum(headcount(time) for time in kept)
-                missing = sum((gap.day, gap.shift) in kept for gap in gaps)
-                best = most_coverable({time: needs[time] for time in kept}, staff)
+            jobs = [(time, role) for time in times for role in roles]
+            for level in sorted({protection(*job) for job in jobs}):
+                kept = [job for job in jobs if protection(*job) >= level]
+                wanted = sum(needs[time][role] for time, role in kept)
+                missing = sum(((gap.day, gap.shift), gap.role) in kept for gap in gaps)
+                best = most_coverable({time: {role: needs[time][role] for role in roles
+                                              if (time, role) in kept} for time in times}, staff)
                 self.assertEqual(wanted - missing, best, f"attempt {attempt}, level {level}")
         self.assertGreater(short_weeks, 100)
 

@@ -50,7 +50,7 @@ Five sections; `cafe.txt` has comments explaining each.
 | `[needs]` | days shift: how many of each job | `sat-sun open: 2 barista, 1 kitchen, 2 floor` |
 | `[staff]` | name: jobs, max shifts a week, regular days off | `Niamh: barista floor, max 3, off mon-fri open` |
 | `[time off]` | name: dates away | `Priya: 2026-12-10 to 2026-12-14` |
-| `[if short]` | days and shift that go short first | `mon-fri close` |
+| `[if short]` | days, shift and job that go short first | `mon-fri close floor` |
 
 In `[needs]`, a later line replaces an earlier one for the same day and shift,
 and a date works as a day, so a one-off is one more line:
@@ -79,7 +79,10 @@ Each gap says why nobody is on it and whose extra shift would cover it:
 
 Where the gaps fall is decided in this order:
 
-1. Shifts listed under `[if short]` go short first, top line first.
+1. What's listed under `[if short]` goes short first, top line first. A line
+   is days, then a shift, then a job, and any of the three can be left out:
+   `mon-fri close floor` is the floor person on a weekday close,
+   `mon-fri close` is anyone on a weekday close, `floor` is any floor person.
 2. Then the shifts that need the fewest people that day. Without an
    `[if short]` section this is the whole rule, so the busiest shifts are
    the last to lose anyone.
