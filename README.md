@@ -42,7 +42,7 @@ The sizes and shades are at the top of "the sheet for the wall" in `rota.py`.
 
 ## cafe.txt
 
-Four sections; `cafe.txt` has comments explaining each.
+Five sections; `cafe.txt` has comments explaining each.
 
 | Section | Each line | Example |
 | --- | --- | --- |
@@ -50,6 +50,7 @@ Four sections; `cafe.txt` has comments explaining each.
 | `[needs]` | days shift: how many of each job | `sat-sun open: 2 barista, 1 kitchen, 2 floor` |
 | `[staff]` | name: jobs, max shifts a week, regular days off | `Niamh: barista floor, max 3, off mon-fri open` |
 | `[time off]` | name: dates away | `Priya: 2026-12-10 to 2026-12-14` |
+| `[if short]` | days and shift that go short first | `mon-fri close` |
 
 In `[needs]`, a later line replaces an earlier one for the same day and shift,
 and a date works as a day, so a one-off is one more line:
@@ -75,6 +76,19 @@ Each gap says why nobody is on it and whose extra shift would cover it:
       Ask:  Seun or Ana-Maria to do it as an extra shift. Or Yusuf to do an
             extra shift elsewhere, which lets the week be rearranged to cover
             this one.
+
+Where the gaps fall is decided in this order:
+
+1. Shifts listed under `[if short]` go short first, top line first.
+2. Then the shifts that need the fewest people that day. Without an
+   `[if short]` section this is the whole rule, so the busiest shifts are
+   the last to lose anyone.
+3. Gaps are spread: one from each shift before a second from any of them,
+   and a job with two people on a shift loses one before a job with one
+   person loses its only one.
+
+A shift is only left short when that actually lets a more important one be
+covered. Which of several equally good shifts goes short changes week to week.
 
 Once someone agrees, add 1 to their max in the file and run again. Each extra
 shift covers one gap. The rota is worked out afresh, so their extra shift may

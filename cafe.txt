@@ -43,3 +43,10 @@ Ana-Maria: floor kitchen, max 4, off mon
 # For example:
 #   Priya: 2026-12-10 to 2026-12-14
 #   Dario: 2026-12-12, 2026-12-19 close
+
+[if short]
+# Which shifts go short first when there aren't enough people for the week,
+# top line first. Write the days and the shift, with no colon.
+# Once these have given up all they can, the shifts needing the fewest
+# people are next, so the weekend opens are the last to lose anyone.
+mon-fri close

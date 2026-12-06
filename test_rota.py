@@ -19,13 +19,18 @@ WEEK = rota.week_containing(date(2026, 12, 7))
 MON, TUE, WED, THU, FRI, SAT, SUN = WEEK
 
 
-def read(text, week=WEEK):
+def read_all(text, week=WEEK):
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as file:
         file.write(text)
     try:
         return rota.read_cafe_file(file.name, week)
     finally:
         os.unlink(file.name)
+
+
+def read(text, week=WEEK):
+    """Just the shifts, needs and staff."""
+    return read_all(text, week)[:3]
 
 
 def check_rules(test, needs, staff, gaps):
@@ -171,7 +176,9 @@ class ReadingTheFile(unittest.TestCase):
                 "The jobs there are: floor.",
             good + "Bo: floor, 4\n": "line 7: expected 'max 4'",
             good + "Bo: floor, max lots\n": "line 7: expected a number",
-            good + "Bo: floor, off\n": "line 7: say when",
+            good + "Bo: floor, off\n": "line 7: say which days",
+            good + "[if short]\nmno open\n": "line 8: 'mno' is not a day",
+            good + "[if short]\nmon open: 1 floor\n": "line 8: just the days and the shift here",
             good + "Bo: floor, off mon, tue\n": "line 7: expected 'max 4'",
             good + "[time off]\nann: 2026-12-09\n": "line 8: nobody called 'ann'",
             good + "[time off]\nAnn: 9/12\n": "line 8: '9/12' is not a day",
@@ -213,7 +220,7 @@ class WorkingOutTheRota(unittest.TestCase):
         for monday in (date(2026, 12, 7), date(2026, 12, 14), date(2026, 12, 21), date(2026, 12, 28)):
             for variant in range(1, 6):
                 week = rota.week_containing(monday)
-                _, needs, staff = rota.read_cafe_file(EXAMPLE, week)
+                _, needs, staff, _ = rota.read_cafe_file(EXAMPLE, week)
                 gaps = rota.make_rota(needs, staff, random.Random(f"{monday} {variant}"))
                 check_rules(self, needs, staff, gaps)
                 self.assertEqual(gaps, {}, f"{monday} variant {variant}")
@@ -298,10 +305,12 @@ class WorkingOutTheRota(unittest.TestCase):
             Cy: floor, max 1, off sat
             Di: floor kitchen, max 1, off mon-tue, off sat close
             Ed: kitchen, max 0
+            [if short]
+            sat open
         """
         for seed in range(10):
-            shifts, needs, staff = read(text)
-            gaps = rota.make_rota(needs, staff, random.Random(seed))
+            shifts, needs, staff, short_first = read_all(text)
+            gaps = rota.make_rota(needs, staff, random.Random(seed), short_first)
             check_rules(self, needs, staff, gaps)
             self.assertEqual([(gap.day, gap.shift, gap.role) for gap in gaps], [(SAT, "open", "floor")])
             (helpers,) = gaps.values()
@@ -362,6 +371,137 @@ class WorkingOutTheRota(unittest.TestCase):
             self.assertEqual(suggested, would_help, f"attempt {attempt}")
         self.assertGreater(with_gaps, 100)
 
+    def test_if_short_lines_are_read_in_order(self):
+        *_, short_first = read_all("""
+            [if short]
+            mon-tue close
+            sat
+            2026-12-09 open
+            [shifts]
+            open: 7-12
+            close: 12-5
+            [needs]
+            mon open: 1
+            [staff]
+            Ann:
+        """)
+        self.assertEqual(short_first, [{(MON, "close"), (TUE, "close")},
+                                       {(SAT, "open"), (SAT, "close")},
+                                       {(WED, "open")}])
+        self.assertEqual(read_all("[shifts]\nopen: 9-5\n[needs]\nmon open: 1\n[staff]\nAnn:\n")[3], [])
+
+    # A cafe that is two people short every week: 9 shifts to fill and 7 on offer.
+    SHORT_CAFE = """
+        [shifts]
+        open: 7-12
+        close: 12-5
+        [needs]
+        mon-wed open: 1 floor
+        mon-wed close: 1 floor
+        sat open: 2 floor, 1 barista
+        [staff]
+        Ann: floor barista, max 3
+        Bo: floor barista, max 2
+        Cy: floor barista, max 2
+    """
+
+    def short_weeks(self, extra=""):
+        for seed in range(25):
+            shifts, needs, staff, short_first = read_all(self.SHORT_CAFE + extra)
+            gaps = rota.make_rota(needs, staff, random.Random(seed), short_first)
+            check_rules(self, needs, staff, gaps)
+            self.assertEqual(len(gaps), 2)
+            yield sorted((gap.day, gap.shift) for gap in gaps)
+
+    def test_busiest_shift_is_the_last_to_go_short(self):
+        seen = set()
+        for gaps in self.short_weeks():
+            self.assertNotIn((SAT, "open"), gaps)
+            self.assertEqual(len(set(gaps)), 2)
+            seen.update(gaps)
+        self.assertEqual(len(seen), 6, "which quiet shift goes short should vary")
+
+    def test_shifts_listed_under_if_short_go_short_first(self):
+        for gaps in self.short_weeks("[if short]\nmon-wed close\n"):
+            self.assertTrue(all(shift == "close" for _, shift in gaps), gaps)
+        for gaps in self.short_weeks("[if short]\ntue\nmon-wed close\n"):
+            self.assertEqual(gaps, [(TUE, "close"), (TUE, "open")])
+        for gaps in self.short_weeks("[if short]\nwed close\nmon open\nsat\n"):
+            self.assertEqual(gaps, [(MON, "open"), (WED, "close")])
+
+    def test_a_listed_shift_is_still_covered_when_going_short_there_would_not_help(self):
+        # Ann is the only one free on Monday, and Monday is all Ann can do,
+        # so leaving Monday short would free nobody for Saturday.
+        for seed in range(10):
+            _, needs, staff, short_first = read_all("""
+                [shifts]
+                open: 7-12
+                [needs]
+                mon open: 1 floor
+                sat open: 2 floor
+                [staff]
+                Ann: floor, off sat
+                Bo: floor, off mon
+                [if short]
+                mon open
+            """)
+            gaps = rota.make_rota(needs, staff, random.Random(seed), short_first)
+            self.assertEqual([gap.day for gap in gaps], [SAT])
+            self.assertEqual([slot.day for slot in staff["Ann"].slots], [MON])
+
+    def test_gaps_are_spread_rather_than_emptying_one_shift_of_a_job(self):
+        for seed in range(25):
+            _, needs, staff = read("""
+                [shifts]
+                open: 7-12
+                close: 12-5
+                [needs]
+                sat-sun open: 2 floor, 1 barista
+                [staff]
+                Ann: floor barista, max 2
+                Bo: floor barista, max 2
+            """)
+            gaps = rota.make_rota(needs, staff, random.Random(seed))
+            # 6 wanted, 4 on offer: each day goes one floor short and keeps its barista
+            self.assertEqual(sorted((gap.day, gap.role) for gap in gaps), [(SAT, "floor"), (SUN, "floor")])
+
+    def test_shifts_that_matter_more_are_covered_as_well_as_they_could_ever_be(self):
+        # Take the shifts from the most protected down: however far down you
+        # stop, as many of those are covered as if they were the only needs.
+        roles = ["barista", "kitchen", "floor"]
+        dice = random.Random(11)
+        short_weeks = 0
+        for attempt in range(200):
+            shifts = ["open", "close"]
+            needs = {(day, shift): {role: dice.randint(0, 2) for role in roles}
+                     for day in WEEK for shift in shifts}
+            staff = {}
+            for n in range(dice.randint(3, 9)):
+                off = {(day, shift) for day in WEEK for shift in shifts if dice.random() < 0.2}
+                staff[f"P{n}"] = rota.Person(
+                    f"P{n}", dice.sample(roles, dice.randint(1, 3)), dice.randint(1, 5), off)
+            times = list(needs)
+            dice.shuffle(times)
+            short_first = [set(times[:4]), set(times[4:9])]
+            gaps = rota.make_rota(needs, staff, random.Random(attempt), short_first)
+            check_rules(self, needs, staff, gaps)
+            short_weeks += bool(gaps)
+
+            def headcount(time):
+                return sum(needs[time].values())
+
+            def protection(time):
+                line = next((n for n, listed in enumerate(short_first) if time in listed), 2)
+                return (line, headcount(time))
+
+            for level in sorted(set(map(protection, times))):
+                kept = [time for time in times if protection(time) >= level]
+                wanted = sum(headcount(time) for time in kept)
+                missing = sum((gap.day, gap.shift) in kept for gap in gaps)
+                best = most_coverable({time: needs[time] for time in kept}, staff)
+                self.assertEqual(wanted - missing, best, f"attempt {attempt}, level {level}")
+        self.assertGreater(short_weeks, 100)
+
     def test_shares_shifts_in_proportion_to_max(self):
         _, needs, staff = read("""
             [shifts]
@@ -379,7 +519,7 @@ class WorkingOutTheRota(unittest.TestCase):
 
     def test_evening_out_never_makes_anyone_far_busier_than_a_colleague_who_could_help(self):
         for variant in range(1, 11):
-            _, needs, staff = rota.read_cafe_file(EXAMPLE, WEEK)
+            _, needs, staff, _ = rota.read_cafe_file(EXAMPLE, WEEK)
             rota.make_rota(needs, staff, random.Random(variant))
             for giver in staff.values():
                 for slot in giver.slots:
