@@ -186,7 +186,7 @@ class WorkingOutTheRota(unittest.TestCase):
                 _, needs, staff = rota.read_cafe_file(os.path.join(HERE, "cafe.txt"), week)
                 gaps = rota.make_rota(needs, staff, random.Random(f"{monday} {variant}"))
                 check_rules(self, needs, staff, gaps)
-                self.assertEqual(gaps, [], f"{monday} variant {variant}")
+                self.assertEqual(gaps, {}, f"{monday} variant {variant}")
 
     def test_reshuffles_to_fill_a_slot(self):
         # Three days, three people who can each do one shift on two of them.
@@ -205,7 +205,7 @@ class WorkingOutTheRota(unittest.TestCase):
             """)
             gaps = rota.make_rota(needs, staff, random.Random(seed))
             check_rules(self, needs, staff, gaps)
-            self.assertEqual(gaps, [], f"seed {seed}")
+            self.assertEqual(gaps, {}, f"seed {seed}")
 
     def test_gaps_are_reported_and_printed(self):
         shifts, needs, staff = read("""
@@ -249,6 +249,90 @@ class WorkingOutTheRota(unittest.TestCase):
             check_rules(self, needs, staff, gaps)
             self.assertEqual(wanted - len(gaps), best, f"attempt {attempt}")
 
+    def test_says_why_a_gap_is_a_gap_and_who_to_ask(self):
+        # Saturday open is the one that can't be covered. Bo and Di are free
+        # then but each already has their one shift, Ann is on the close, and
+        # Cy is off - but Cy could take Monday from Bo, freeing Bo for Saturday.
+        text = """
+            [shifts]
+            open: 7-12
+            close: 12-5
+            [needs]
+            mon-tue open: 1 floor
+            wed open: 1 kitchen
+            sat open: 1 floor
+            sat close: 1 floor
+            [staff]
+            Ann: floor, max 1, off mon-fri
+            Bo: floor, max 1, off tue, off sat close
+            Cy: floor, max 1, off sat
+            Di: floor kitchen, max 1, off mon-tue, off sat close
+            Ed: kitchen, max 0
+        """
+        for seed in range(10):
+            shifts, needs, staff = read(text)
+            gaps = rota.make_rota(needs, staff, random.Random(seed))
+            check_rules(self, needs, staff, gaps)
+            self.assertEqual([(gap.day, gap.shift, gap.role) for gap in gaps], [(SAT, "open", "floor")])
+            (helpers,) = gaps.values()
+            self.assertEqual(sorted(person.name for person in helpers), ["Bo", "Cy", "Di"])
+
+            out = io.StringIO()
+            rota.print_rota(WEEK, shifts, staff, gaps, out)
+            printed = " ".join(out.getvalue().split())
+            self.assertIn("NOT COVERED Sat 12 open: 1 floor", printed)
+            self.assertIn("Why: Bo and Di are free that day but at their max. Ann is already "
+                          "working that day. Cy is off. Ask:", printed)
+            self.assertIn("Ask: Bo or Di to do it as an extra shift. Or Cy to do an extra shift "
+                          "elsewhere", printed)
+            self.assertIn("add 1 to that person's max", printed)
+
+    def test_says_so_when_no_extra_shift_would_help(self):
+        shifts, needs, staff = read("""
+            [shifts]
+            open: 7-12
+            close: 12-5
+            [needs]
+            sat open: 2 floor
+            sat close: 1 floor
+            [staff]
+            Ann: floor
+            Bo: floor, off sat
+            Cy: kitchen
+        """)
+        gaps = rota.make_rota(needs, staff, random.Random(1))
+        self.assertEqual([len(helpers) for helpers in gaps.values()], [0, 0])
+        out = io.StringIO()
+        rota.print_rota(WEEK, shifts, staff, gaps, out)
+        printed = " ".join(out.getvalue().split())
+        self.assertIn("Why: Ann is already working that day. Bo is off. Ask: Nobody.", printed)
+        self.assertNotIn("add 1 to", printed)
+
+    def test_extra_shift_suggestions_are_exactly_the_people_who_would_help(self):
+        roles = ["barista", "kitchen", "floor"]
+        dice = random.Random(7)
+        with_gaps = 0
+        for attempt in range(300):
+            needs = {(day, "open"): {role: dice.randint(0, 2) for role in roles} for day in WEEK}
+            staff = {}
+            for n in range(dice.randint(3, 9)):
+                off = {(day, "open") for day in WEEK if dice.random() < 0.25}
+                staff[f"P{n}"] = rota.Person(
+                    f"P{n}", dice.sample(roles, dice.randint(1, 3)), dice.randint(1, 5), off)
+            best = most_coverable(needs, staff)
+            gaps = rota.make_rota(needs, staff, random.Random(attempt))
+            check_rules(self, needs, staff, gaps)
+            with_gaps += bool(gaps)
+            suggested = {person.name for helpers in gaps.values() for person in helpers}
+            would_help = set()
+            for person in staff.values():
+                person.max_shifts += 1
+                if most_coverable(needs, staff) > best:
+                    would_help.add(person.name)
+                person.max_shifts -= 1
+            self.assertEqual(suggested, would_help, f"attempt {attempt}")
+        self.assertGreater(with_gaps, 100)
+
     def test_shares_shifts_in_proportion_to_max(self):
         _, needs, staff = read("""
             [shifts]
@@ -261,7 +345,7 @@ class WorkingOutTheRota(unittest.TestCase):
             Cy: , max 6
             Di: , max 3
         """)
-        self.assertEqual(rota.make_rota(needs, staff, random.Random(3)), [])
+        self.assertEqual(rota.make_rota(needs, staff, random.Random(3)), {})
         self.assertEqual([len(person.slots) for person in staff.values()], [4, 4, 4, 2])
 
     def test_evening_out_never_makes_anyone_far_busier_than_a_colleague_who_could_help(self):

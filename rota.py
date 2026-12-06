@@ -13,12 +13,16 @@ The rules:
 
 The same file and week always give the same rota. Different weeks are
 shuffled differently, so the same people don't get the same days every week.
+
+If a shift can't be covered, the rota is printed anyway, followed by why each
+gap is a gap and whose extra shift would cover it.
 """
 
 import argparse
 import random
 import sys
-from collections import Counter, namedtuple
+import textwrap
+from collections import namedtuple
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -209,7 +213,11 @@ def off_times(text, week, shifts):
 # ---------------------------------------------------------------- working out the rota
 
 def make_rota(needs, staff, shuffle):
-    """Fill each person's .slots and return the slots nobody could cover."""
+    """Fill each person's .slots and return the gaps.
+
+    The gaps are {slot nobody could cover: the people whose doing one shift
+    over their max would get it covered}.
+    """
     people = [person for person in staff.values() if person.max_shifts > 0]
     shuffle.shuffle(people)
     slots = [
@@ -233,7 +241,7 @@ def make_rota(needs, staff, shuffle):
 
     gaps = [slot for slot in slots if not place(slot, can_do, set())]
     even_out(people, can_do)
-    return gaps
+    return {gap: extra_shift_would_cover(gap, people, can_do) for gap in gaps}
 
 
 def busyness(person):
@@ -297,6 +305,24 @@ def even_out(people, can_do):
                         break
 
 
+def extra_shift_would_cover(gap, people, can_do):
+    """The people who would get this gap covered by working one shift over their max.
+
+    Not only those who could do the gap itself: someone's extra shift
+    elsewhere can free a colleague to do it.
+    """
+    helpers = []
+    for person in people:
+        before = [list(other.slots) for other in people]
+        person.max_shifts += 1
+        if place(gap, can_do, set()):
+            helpers.append(person)
+        person.max_shifts -= 1
+        for other, slots in zip(people, before):
+            other.slots = slots
+    return helpers
+
+
 # ---------------------------------------------------------------- printing
 
 def print_rota(week, shifts, staff, gaps, out=sys.stdout):
@@ -336,11 +362,64 @@ def print_rota(week, shifts, staff, gaps, out=sys.stdout):
 
     if gaps:
         print(file=out)
-        print("NOT COVERED - nobody available for:", file=out)
-        missing = Counter((slot.day, slot.shift, slot.role) for slot in gaps)
+        print("NOT COVERED", file=out)
         order = list(shifts)
-        for day, shift, role in sorted(missing, key=lambda m: (m[0], order.index(m[1]), m[2] or "")):
-            print(f"  {short(day)} {shift}: {missing[day, shift, role]} {role or 'more'}", file=out)
+        alike = {}  # gaps for the same job on the same shift are explained once
+        for gap in sorted(gaps, key=lambda g: (g.day, order.index(g.shift), g.role or "")):
+            alike.setdefault((gap.day, gap.shift, gap.role), []).append(gap)
+        for (day, shift, role), same in alike.items():
+            print(file=out)
+            print(f"  {short(day)} {shift}: {len(same)} {role or 'more'}", file=out)
+            why, ask = explain_gap(same[0], gaps[same[0]], staff)
+            for label, text in (("Why:  ", why), ("Ask:  ", ask)):
+                print(textwrap.fill(text, 78, initial_indent="    " + label,
+                                    subsequent_indent=" " * 10), file=out)
+        if any(gaps.values()):
+            print(file=out)
+            print(textwrap.fill(
+                "Each extra shift covers one gap. To see the rota with it, add 1 to that "
+                "person's max in the file and run again. Their extra shift may land on "
+                "a different day from the gap.", 78, initial_indent="  ",
+                subsequent_indent="  "), file=out)
+
+
+def explain_gap(gap, helpers, staff):
+    """Two sentences: why nobody is on this slot, and whose extra shift would cover it."""
+    able = [person for person in staff.values()
+            if person.max_shifts > 0 and (gap.role is None or gap.role in person.roles)]
+    off = [person for person in able if (gap.day, gap.shift) in person.off]
+    working = [person for person in able
+               if person not in off and any(held.day == gap.day for held in person.slots)]
+    # Anyone left is free that day, so it can only be their max keeping them off it.
+    at_max = [person for person in able if person not in off and person not in working]
+    elsewhere = [person for person in staff.values() if person in helpers and person not in at_max]
+
+    def names(people, last):
+        *rest, final = [person.name for person in people]
+        return f"{', '.join(rest)} {last} {final}" if rest else final
+
+    def are(people):
+        return f"{names(people, 'and')} {'are' if len(people) > 1 else 'is'}"
+
+    why = []
+    if at_max:
+        why.append(f"{are(at_max)} free that day but at their max.")
+    if working:
+        why.append(f"{are(working)} already working that day.")
+    if off:
+        why.append(f"{are(off)} off.")
+    if not why:
+        why.append("Nobody with shifts this week does this job.")
+
+    ask = []
+    if at_max:
+        ask.append(f"{names(at_max, 'or')} to do it as an extra shift.")
+    if elsewhere:
+        ask.append(f"{'Or ' if at_max else ''}{names(elsewhere, 'or')} to do an extra shift "
+                   "elsewhere, which lets the week be rearranged to cover this one.")
+    if not ask:
+        ask.append("Nobody. One extra shift from anyone would not cover it.")
+    return " ".join(why), " ".join(ask)
 
 
 # ---------------------------------------------------------------- command line

@@ -41,8 +41,22 @@ and a date works as a day, so a one-off is one more line:
 - Nobody works when they're off, twice in one day, or more than their max.
 - Shifts are shared so everyone works a similar fraction of their max.
 
+## When you're short
+
 If the week can't be covered it still prints the rota, with a `NOT COVERED`
 list at the bottom. It only does that when no arrangement would cover it.
+Each gap says why nobody is on it and whose extra shift would cover it:
+
+    Sat 12 open: 1 floor
+      Why:  Seun and Ana-Maria are free that day but at their max. Marta,
+            Callum and Lucy are already working that day.
+      Ask:  Seun or Ana-Maria to do it as an extra shift. Or Yusuf to do an
+            extra shift elsewhere, which lets the week be rearranged to cover
+            this one.
+
+Once someone agrees, add 1 to their max in the file and run again. Each extra
+shift covers one gap. The rota is worked out afresh, so their extra shift may
+land on a different day from the gap.
 
 Mistakes in the file are reported with the line number.
 
