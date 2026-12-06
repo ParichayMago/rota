@@ -12,6 +12,7 @@ from datetime import date
 import rota
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+EXAMPLE = os.path.join(HERE, "test_example.txt")  # a made-up cafe; cafe.txt is the real one
 WEEK = rota.week_containing(date(2026, 12, 7))
 MON, TUE, WED, THU, FRI, SAT, SUN = WEEK
 
@@ -183,7 +184,7 @@ class WorkingOutTheRota(unittest.TestCase):
         for monday in (date(2026, 12, 7), date(2026, 12, 14), date(2026, 12, 21), date(2026, 12, 28)):
             for variant in range(1, 6):
                 week = rota.week_containing(monday)
-                _, needs, staff = rota.read_cafe_file(os.path.join(HERE, "cafe.txt"), week)
+                _, needs, staff = rota.read_cafe_file(EXAMPLE, week)
                 gaps = rota.make_rota(needs, staff, random.Random(f"{monday} {variant}"))
                 check_rules(self, needs, staff, gaps)
                 self.assertEqual(gaps, {}, f"{monday} variant {variant}")
@@ -350,7 +351,7 @@ class WorkingOutTheRota(unittest.TestCase):
 
     def test_evening_out_never_makes_anyone_far_busier_than_a_colleague_who_could_help(self):
         for variant in range(1, 11):
-            _, needs, staff = rota.read_cafe_file(os.path.join(HERE, "cafe.txt"), WEEK)
+            _, needs, staff = rota.read_cafe_file(EXAMPLE, WEEK)
             rota.make_rota(needs, staff, random.Random(variant))
             for giver in staff.values():
                 for slot in giver.slots:
@@ -365,7 +366,7 @@ class WorkingOutTheRota(unittest.TestCase):
 class CommandLine(unittest.TestCase):
     def run_rota(self, *args, hashseed="0"):
         return subprocess.run(
-            [sys.executable, os.path.join(HERE, "rota.py"), *args],
+            [sys.executable, os.path.join(HERE, "rota.py"), EXAMPLE, *args],
             capture_output=True, text=True, cwd=HERE, env={**os.environ, "PYTHONHASHSEED": hashseed},
         )
 
@@ -384,7 +385,8 @@ class CommandLine(unittest.TestCase):
         self.assertIn("ROTA  Mon 14 Dec to Sun 20 Dec 2026", other_week)
 
     def test_bad_file_gives_a_plain_message(self):
-        result = self.run_rota("no-such-file.txt")
+        result = subprocess.run([sys.executable, os.path.join(HERE, "rota.py"), "no-such-file.txt"],
+                                capture_output=True, text=True, cwd=HERE)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("rota: can't read no-such-file.txt", result.stderr)
         self.assertNotIn("Traceback", result.stderr)

@@ -201,11 +201,11 @@ def days_meant(word, week):
 
 
 def off_times(text, week, shifts):
-    """Turn 'mon tue', 'mon-fri early' or '2026-12-24 to 2026-12-28' into (date, shift) pairs."""
+    """Turn 'mon tue', 'mon-fri open' or '2026-12-24 to 2026-12-28' into (date, shift) pairs."""
     words = words_of(text)
     only_shift = words.pop() if words and words[-1] in shifts else None
     if not words and not only_shift:
-        raise Problem("say when they are off, e.g. 'off mon' or 'off mon-fri early'")
+        raise Problem(f"say when they are off, e.g. 'mon' or 'mon-fri {next(iter(shifts))}'")
     days = [day for word in words for day in days_meant(word, week)] if words else week
     return {(day, shift) for day in days for shift in ([only_shift] if only_shift else shifts)}
 

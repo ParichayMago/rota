@@ -24,16 +24,16 @@ Four sections; `cafe.txt` has comments explaining each.
 
 | Section | Each line | Example |
 | --- | --- | --- |
-| `[shifts]` | name: hours | `early: 07:00-12:30` |
-| `[needs]` | days shift: how many of each job | `sat-sun early: 2 barista, 1 kitchen, 2 floor` |
-| `[staff]` | name: jobs, max shifts a week, regular days off | `Ellie: barista floor, max 4, off mon-fri early` |
-| `[time off]` | name: dates away | `Iris: 2026-12-24 to 2026-12-28` |
+| `[shifts]` | name: hours | `open: 07:00-12:30` |
+| `[needs]` | days shift: how many of each job | `sat-sun open: 2 barista, 1 kitchen, 2 floor` |
+| `[staff]` | name: jobs, max shifts a week, regular days off | `Niamh: barista floor, max 3, off mon-fri open` |
+| `[time off]` | name: dates away | `Priya: 2026-12-10 to 2026-12-14` |
 
 In `[needs]`, a later line replaces an earlier one for the same day and shift,
 and a date works as a day, so a one-off is one more line:
 
-    mon-sun early: 1 barista, 1 kitchen, 1 floor
-    2026-12-25 early: 0
+    mon-fri open: 1 barista, 1 kitchen, 1 floor
+    2026-12-25 open: 0
 
 ## What it guarantees
 
@@ -66,3 +66,6 @@ It's one file, `rota.py`: reading the file, working out the rota, printing.
 After a change, check nothing broke with:
 
     python3 -m unittest
+
+The tests use the made-up cafe in `test_example.txt`, not `cafe.txt`, so
+editing your own file never breaks them.
