@@ -1,6 +1,7 @@
 """Run with:  python3 -m unittest"""
 
 import collections
+import fractions
 import html.parser
 import io
 import os
@@ -587,18 +588,120 @@ class WorkingOutTheRota(unittest.TestCase):
         self.assertEqual(rota.make_rota(needs, staff, random.Random(3)), {})
         self.assertEqual([len(person.slots) for person in staff.values()], [4, 4, 4, 2])
 
-    def test_evening_out_never_makes_anyone_far_busier_than_a_colleague_who_could_help(self):
-        for variant in range(1, 11):
-            _, needs, staff, _ = rota.read_cafe_file(EXAMPLE, WEEK)
-            rota.make_rota(needs, staff, random.Random(variant))
-            for giver in staff.values():
-                for slot in giver.slots:
-                    for taker in staff.values():
-                        able = (slot.role in taker.roles and (slot.day, slot.shift) not in taker.off
-                                and not rota.in_the_way(taker, slot))
-                        if able:
-                            self.assertGreaterEqual(
-                                (len(taker.slots) + 1) / taker.max_shifts, rota.busyness(giver))
+    def test_weekend_only_person_gets_both_days_when_others_are_on_their_max(self):
+        # Bea can only take weekend floor shifts, which are filled first, while
+        # everyone else still looks just as free as she does.
+        for seed in range(30):
+            _, needs, staff, short_first = read_all("""
+                [shifts]
+                open: 7-12
+                close: 12-5
+                [needs]
+                mon-fri open: 1 floor
+                mon-fri close: 1 floor
+                sat-sun open: 2 floor
+                [staff]
+                Ann: floor
+                Bo: floor
+                Cy: floor
+                Bea: floor, max 2, off mon-fri
+                [if short]
+                mon-fri close
+            """)
+            gaps = rota.make_rota(needs, staff, random.Random(seed), short_first)
+            self.assertEqual(gaps, {})
+            self.assertEqual(sorted(len(person.slots) for person in staff.values()), [2, 4, 4, 4])
+            self.assertEqual(len(staff["Bea"].slots), 2, f"seed {seed}")
+
+    def test_shares_fairly_even_when_a_shift_has_to_pass_through_someone_else(self):
+        # Gil can't do Tam's job, so if Gil ends up with both floor shifts the
+        # only way to even up is Gil -> Mo -> Tam.
+        for seed in range(30):
+            _, needs, staff = read("""
+                [shifts]
+                open: 7-12
+                [needs]
+                mon-tue open: 1 floor
+                wed open: 1 kitchen
+                [staff]
+                Gil: floor, max 2
+                Mo: floor kitchen, max 2
+                Tam: kitchen, max 2
+            """)
+            self.assertEqual(rota.make_rota(needs, staff, random.Random(seed)), {})
+            self.assertEqual([len(person.slots) for person in staff.values()], [1, 1, 1], f"seed {seed}")
+
+    def test_who_gets_the_odd_shift_changes_from_week_to_week(self):
+        had_the_extra = collections.Counter()
+        for seed in range(60):
+            _, needs, staff = read("""
+                [shifts]
+                open: 7-12
+                [needs]
+                mon-fri open: 2
+                [staff]
+                Ann: , max 4
+                Bo: , max 4
+                Cy: , max 4
+            """)
+            self.assertEqual(rota.make_rota(needs, staff, random.Random(seed)), {})
+            self.assertEqual(sorted(len(person.slots) for person in staff.values()), [3, 3, 4])
+            had_the_extra.update(person.name for person in staff.values() if len(person.slots) == 4)
+        self.assertEqual(sorted(had_the_extra), ["Ann", "Bo", "Cy"])
+        self.assertGreater(min(had_the_extra.values()), 10)
+
+    def test_an_equally_fair_swap_goes_to_whoever_is_earlier_in_the_weeks_shuffle(self):
+        # Without this the same people got the odd shift less every week:
+        # whoever the filling order happened to leave short stayed short.
+        ann, bo, cy = (rota.Person(name, [], 4, limit=4) for name in ("Ann", "Bo", "Cy"))
+        slots = [rota.Slot(day, "open", None, n) for day in WEEK[:5] for n in range(2)]
+        mon0, mon1, tue0, tue1, wed0, wed1, thu0, thu1, fri0, fri1 = slots
+        ann.slots, bo.slots, cy.slots = [mon0, tue0, wed0, thu0], [mon1, tue1, fri0], [wed1, thu1, fri1]
+        people = [cy, bo, ann]  # this week's shuffle: Cy first
+        rota.even_out(people, {slot: people for slot in slots})
+        self.assertEqual([len(person.slots) for person in (ann, bo, cy)], [3, 3, 4])
+        self.assertEqual(sorted(ann.slots + bo.slots + cy.slots), sorted(slots))
+        for person in people:
+            self.assertEqual(len({slot.day for slot in person.slots}), len(person.slots))
+
+    def test_no_other_way_of_covering_the_same_shifts_is_fairer(self):
+        roles = ["barista", "floor"]
+        dice = random.Random(5)
+        uneven_starts = 0
+        for attempt in range(250):
+            needs = {(day, "open"): {role: dice.randint(0, 1) for role in roles} for day in WEEK[:4]}
+            staff = {}
+            for n in range(dice.randint(2, 4)):
+                off = {(day, "open") for day in WEEK[:4] if dice.random() < 0.2}
+                staff[f"P{n}"] = rota.Person(
+                    f"P{n}", dice.sample(roles, dice.randint(1, 2)), dice.randint(1, 4), off)
+            gaps = rota.make_rota(needs, staff, random.Random(attempt))
+            check_rules(self, needs, staff, gaps)
+            people = list(staff.values())
+            covered = [slot for person in people for slot in person.slots]
+
+            def unfairness(counts):
+                return sum(fractions.Fraction(count * count, person.max_shifts)
+                           for count, person in zip(counts, people))
+
+            def fairest(n, days_worked):
+                """The least unfairness of any way of giving out covered[n:]."""
+                if n == len(covered):
+                    return unfairness([len(days) for days in days_worked])
+                slot, best = covered[n], None
+                for person, days in zip(people, days_worked):
+                    if (slot.role in person.roles and (slot.day, slot.shift) not in person.off
+                            and slot.day not in days and len(days) < person.max_shifts):
+                        days.add(slot.day)
+                        found = fairest(n + 1, days_worked)
+                        days.remove(slot.day)
+                        best = found if best is None else min(best, found)
+                return best if best is not None else float("inf")
+
+            got = unfairness([len(person.slots) for person in people])
+            self.assertEqual(got, fairest(0, [set() for _ in people]), f"attempt {attempt}")
+            uneven_starts += len({len(person.slots) * 60 // person.max_shifts for person in people}) > 1
+        self.assertGreater(uneven_starts, 50)
 
 
 # Short on Saturday and Sunday; no need at all on Tue open or Wed to Fri.

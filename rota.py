@@ -54,6 +54,9 @@ class Person:
     max_shifts: int = DEFAULT_MAX_SHIFTS
     off: set = field(default_factory=set)  # (date, shift) pairs they can't work
     slots: list = field(default_factory=list)  # what the rota gives them
+    # The most slots they may hold while the rota is being worked out. It is
+    # their max, except for moments when make_rota is trying something.
+    limit: int = 0
 
 
 class Problem(Exception):
@@ -284,6 +287,8 @@ def make_rota(needs, staff, shuffle, short_first=()):
     """
     people = [person for person in staff.values() if person.max_shifts > 0]
     shuffle.shuffle(people)
+    for person in people:
+        person.limit = person.max_shifts
     slots = [
         Slot(day, shift, role, number)
         for (day, shift), wanted in needs.items()
@@ -341,14 +346,13 @@ def busyness(person):
     return len(person.slots) / person.max_shifts
 
 
+def free_for(person, slot):
+    return len(person.slots) < person.limit and all(held.day != slot.day for held in person.slots)
+
+
 def in_the_way(person, slot):
-    """The slots this person holds that stop them taking this one (any one would do)."""
-    same_day = [held for held in person.slots if held.day == slot.day]
-    if same_day:
-        return same_day
-    if len(person.slots) >= person.max_shifts:
-        return list(person.slots)
-    return []
+    """The slots a person who isn't free for this one could give up to take it (any one would do)."""
+    return [held for held in person.slots if held.day == slot.day] or list(person.slots)
 
 
 def place(slot, can_do, tried):
@@ -362,7 +366,7 @@ def place(slot, can_do, tried):
     tried.add(slot)
     choices = sorted(can_do[slot], key=busyness)
     for person in choices:
-        if not in_the_way(person, slot):
+        if free_for(person, slot):
             person.slots.append(slot)
             return True
     for person in choices:
@@ -379,23 +383,50 @@ def place(slot, can_do, tried):
 
 
 def even_out(people, can_do):
-    """Pass slots from busier people to quieter ones until no pass helps.
+    """Move shifts between people until nobody's share can be made fairer.
 
-    A pass only happens if the taker ends up less busy than the giver was,
-    so it always finishes.
+    Fair means everyone working as near as possible to the same fraction of
+    their max. A shift moves only when that makes the week fairer, or leaves
+    it as fair and favours whoever is earlier in this week's shuffle, so it
+    always finishes. That tie-break is what changes, week to week, who gets
+    the odd shift more or less.
     """
-    passed = True
-    while passed:
-        passed = False
+    luck = {person.name: -n for n, person in enumerate(people)}
+    moved = True
+    while moved:
+        moved = False
         for giver in people:
-            for slot in list(giver.slots):
-                for taker in can_do[slot]:
-                    after = (len(taker.slots) + 1) / taker.max_shifts
-                    if not in_the_way(taker, slot) and after < busyness(giver):
-                        giver.slots.remove(slot)
-                        taker.slots.append(slot)
-                        passed = True
-                        break
+            for taker in people:
+                # Unfairness is measured as the sum of everyone's shifts
+                # squared over their max; this is how much one move lowers it.
+                gain = ((2 * len(giver.slots) - 1) * taker.max_shifts
+                        - (2 * len(taker.slots) + 1) * giver.max_shifts)
+                if (giver is not taker and len(taker.slots) < taker.max_shifts
+                        and (gain > 0 or gain == 0 and luck[taker.name] > luck[giver.name])
+                        and move_a_shift(giver, taker, people, can_do)):
+                    moved = True
+
+
+def move_a_shift(giver, taker, people, can_do):
+    """Leave the giver with one shift fewer and the taker with one more; say whether it could be done.
+
+    The taker need not be able to do any of the giver's shifts: others may
+    each take one and hand one on in between, ending with the same number.
+    """
+    for person in people:
+        person.limit = len(person.slots)
+    giver.limit -= 1
+    taker.limit += 1
+    done = False
+    for slot in list(giver.slots):
+        giver.slots.remove(slot)
+        done = place(slot, can_do, set())
+        if done:
+            break
+        giver.slots.append(slot)
+    for person in people:
+        person.limit = person.max_shifts
+    return done
 
 
 def extra_shift_would_cover(gap, people, can_do):
@@ -407,10 +438,10 @@ def extra_shift_would_cover(gap, people, can_do):
     helpers = []
     for person in people:
         before = [list(other.slots) for other in people]
-        person.max_shifts += 1
+        person.limit += 1
         if place(gap, can_do, set()):
             helpers.append(person)
-        person.max_shifts -= 1
+        person.limit -= 1
         for other, slots in zip(people, before):
             other.slots = slots
     return helpers

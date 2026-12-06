@@ -74,7 +74,9 @@ and a date works as a day, so a one-off is one more line:
 
 - Every shift gets the people it needs, each in a job they can do.
 - Nobody works when they're off, twice in one day, or more than their max.
-- Shifts are shared so everyone works a similar fraction of their max.
+- Shifts are shared so everyone works as near as possible to the same
+  fraction of their max. When that leaves someone a shift up or down, who it
+  is changes from week to week.
 
 ## When you're short
 
