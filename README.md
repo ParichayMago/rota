@@ -16,6 +16,9 @@ Needs Python 3 and nothing else.
 4. Run it once more with `--sheet` added, open `rota.html` in your browser
    and print it.
 
+Under the rota it prints the same week by day: each shift with who is on it
+in which job, so you can see a whole shift at a glance.
+
 The same file and week always give the same rota, so you can reprint it.
 Each week is shuffled differently, so the same people don't get the same days
 every week.
@@ -23,20 +26,29 @@ every week.
 ## The sheet for the wall
 
 `--sheet` writes `rota.html` in the folder you run it from, replacing last
-week's. It is one landscape A4 page: a row per person with a heavy line under
+week's. It is two landscape A4 pages.
+
+The first is the rota for the wall: a row per person with a heavy line under
 each, a column per day, the shift in large bold type with the job under it.
 The second shift of the day is shaded grey so opens and closes stand apart.
 The type grows or shrinks with the number of staff so it always fills one page.
+
+The second is the same week by day: a line for each shift of each day, with a
+column per job and the names of who is doing it. A gap shows as `(1 short)`
+in the place the person would be. To print only the wall sheet, ask for page 1
+in the print window.
 
 If your browser's print window offers them, choose landscape, 100% scale and
 "background graphics" (that's what prints the grey).
 
 The shift hours sit beside the title. Anything not covered is listed in a box
-under the title; the reasons and who to ask stay in the terminal. The grid is
-the last thing on the page, so nothing can end up alone on a second page.
+under the title on the first page; the reasons and who to ask stay in the
+terminal. On each page the table is the last thing, so nothing can end up
+alone on a page of its own.
 
-Browsers differ in how much of the page they print on. If the bottom rows ever
-spill onto a second page, make `PAGE_HEIGHT` in `rota.py` smaller.
+Browsers differ in how much of the page they print on. If the bottom rows of
+either table ever spill onto another page, make `PAGE_HEIGHT` in `rota.py`
+smaller.
 
 The sizes and shades are at the top of "the sheet for the wall" in `rota.py`.
 

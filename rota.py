@@ -5,7 +5,7 @@
     python3 rota.py other.txt           read a different file
     python3 rota.py --week 2026-12-21   the week that date falls in
     python3 rota.py --variant 2         a different arrangement of the same week
-    python3 rota.py --sheet             also write rota.html, a sheet for the wall
+    python3 rota.py --sheet             also write rota.html to print for the wall
 
 The rules:
   * every shift gets the people it needs, each doing a job they can do
@@ -18,8 +18,9 @@ The rules:
 The same file and week always give the same rota. Different weeks are
 shuffled differently, so the same people don't get the same days every week.
 
-If a shift can't be covered, the rota is printed anyway, followed by why each
-gap is a gap and whose extra shift would cover it.
+It prints the rota with a row for each person, then the same week by day
+with who is on each shift. If a shift can't be covered, that is followed by
+why each gap is a gap and whose extra shift would cover it.
 """
 
 import argparse
@@ -430,7 +431,32 @@ def gaps_by_job(gaps, shifts):
     return alike
 
 
-def print_rota(week, shifts, staff, gaps, out=sys.stdout):
+def by_day(week, shifts, needs, staff, gaps):
+    """The week turned round: who is on each shift of each day, by job.
+
+    Returns (jobs, rows). jobs are the columns, in the order [needs] first
+    mentions them, with None for "anyone". Each row is (day, shift, [who is
+    doing each job]), where who is the names, then "(1 short)" for a gap.
+    """
+    times = [(day, shift) for day in week for shift in shifts if sum(needs.get((day, shift), {}).values())]
+    jobs = []
+    for time in times:
+        jobs += [role for role, count in needs[time].items() if count and role not in jobs]
+    short_of = {key: len(same) for key, same in gaps_by_job(gaps, shifts).items()}
+    rows = []
+    for day, shift in times:
+        cells = []
+        for role in jobs:
+            who = [person.name for person in staff.values()
+                   if any(slot[:3] == (day, shift, role) for slot in person.slots)]
+            if (day, shift, role) in short_of:
+                who.append(f"({short_of[day, shift, role]} short)")
+            cells.append(", ".join(who))
+        rows.append((day, shift, cells))
+    return jobs, rows
+
+
+def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout):
     # Each cell is a list of lines: the shift, then the job if the need named one.
     headers = [""] + [short(day) for day in week] + ["Shifts"]
     rows = []
@@ -463,6 +489,20 @@ def print_rota(week, shifts, staff, gaps, out=sys.stdout):
     if not tall:
         print(file=out)
     print("   ".join(f"{name} = {hours}" for name, hours in shifts.items()), file=out)
+
+    jobs, day_rows = by_day(week, shifts, needs, staff, gaps)
+    table = [["", ""] + [role or "anyone" for role in jobs]]
+    for n, (day, shift, cells) in enumerate(day_rows):
+        new_day = n == 0 or day != day_rows[n - 1][0]
+        if new_day and n:
+            table.append([])
+        table.append([short(day) if new_day else "", shift] + cells)
+    widths = [max(len(row[column]) for row in table if row) for column in range(len(jobs) + 2)]
+    print(file=out)
+    print("BY DAY", file=out)
+    print(file=out)
+    for row in table:
+        print_line(row)
 
     if gaps:
         print(file=out)
@@ -524,10 +564,11 @@ def explain_gap(gap, helpers, staff):
 
 # ---------------------------------------------------------------- the sheet for the wall
 
-# One landscape A4 page. All sizes are millimetres on the printed page.
+# Two landscape A4 pages: the grid of people and days, then the week by day.
+# All sizes are millimetres on the printed page.
 #
-# The grid is the last thing on the page and everything else sits above it,
-# so nothing small can be pushed onto a second page by itself. A browser
+# On each page the table is the last thing and everything else sits above it,
+# so nothing small can be pushed onto a page by itself. A browser
 # doesn't say how much of the page it will print on: Safari, with its own
 # margins and its header and footer, was seen to fit 172mm of this and not
 # 180mm. PAGE_HEIGHT stays under that. If the bottom rows ever spill onto a
@@ -576,19 +617,31 @@ SHEET = string.Template("""<!DOCTYPE html>
   col.name { width: ${name_width}mm; }
   thead th { height: ${days_height}mm; font-size: 6mm; line-height: 1; }
   thead small { display: block; margin-top: 0.6mm; font-size: 3.4mm; font-weight: normal; }
-  tbody tr { height: ${row_height}mm; }
-  tbody th { padding-left: 2mm; text-align: left; font-size: ${name_size}mm; }
+  .grid tbody tr { height: ${row_height}mm; }
+  .grid tbody th { padding-left: 2mm; text-align: left; font-size: ${name_size}mm; }
   .shift { font-size: ${shift_size}mm; line-height: 1.05; font-weight: bold; }
   .job { font-size: ${job_size}mm; line-height: 1.15; }
 $shades
+  /* The second page: a heavy line above each day, light lines between its shifts. */
+  .by-day { page-break-before: always; break-before: page; }
+  @media screen { .by-day { margin-top: 12mm; } }
+  col.day { width: ${day_width}mm; }
+  col.when { width: ${when_width}mm; }
+  .days tbody tr { height: ${day_row}mm; }
+  .days th, .days td { padding-left: 2mm; text-align: left; }
+  .days tbody th, .days td { font-size: ${day_size}mm; font-weight: bold; }
+  .days tbody th { background: #fff; }
+  .days td { border-top: 0.25mm solid #777; border-bottom: 0.25mm solid #777; }
+  .days tr.first td { border-top: 0.6mm solid #000; }
+  .days td.who { font-size: ${who_size}mm; }
 </style>
 </head>
 <body>
-<p class="hint">Print this page (Ctrl+P, or Cmd+P on a Mac). It is laid out for one
-landscape A4 sheet.</p>
+<p class="hint">Print this page (Ctrl+P, or Cmd+P on a Mac). It is laid out for two
+landscape A4 sheets: the rota for the wall, then the same week by day.</p>
 <div class="top"><h1>Rota<span>$dates</span></h1><p class="key">$key</p></div>
 $gaps
-<table>
+<table class="grid">
 <colgroup><col class="name"><col span="7"></colgroup>
 <thead>
 <tr><th></th>$days</tr>
@@ -597,6 +650,18 @@ $gaps
 $rows
 </tbody>
 </table>
+<div class="by-day">
+<div class="top"><h1>By day<span>$dates</span></h1><p class="key">$key</p></div>
+<table class="days">
+<colgroup><col class="day"><col class="when"><col span="$job_count"></colgroup>
+<thead>
+<tr><th></th><th></th>$jobs</tr>
+</thead>
+<tbody>
+$day_rows
+</tbody>
+</table>
+</div>
 </body>
 </html>
 """)
@@ -627,7 +692,20 @@ def sheet_sizes(staff, shifts, gap_lines):
             "shift_size": shift_size, "job_size": job_size, "key_size": key_size}
 
 
-def sheet_html(week, shifts, staff, gaps):
+def day_sizes(jobs, day_rows, shifts):
+    """Type and row sizes that fill the second page: one line for each shift of each day."""
+    row_height = min(TALLEST_ROW, (PAGE_HEIGHT - TITLE_HEIGHT - DAYS_HEIGHT) / len(day_rows))
+    size = row_height * 0.55
+    day_width = len("Wed 30") * LETTER * size + 4
+    when_width = max(len(shift) for shift in shifts) * LETTER * size + 4
+    # The names share what's left equally; narrow their type if the fullest cell wouldn't fit.
+    job_width = (PAGE_WIDTH - day_width - when_width) / len(jobs) - 3
+    fullest = max([len(cell) for _, _, cells in day_rows for cell in cells] + [1])
+    return {"day_row": row_height, "day_size": size, "day_width": day_width,
+            "when_width": when_width, "who_size": min(size, job_width / (LETTER * fullest))}
+
+
+def sheet_html(week, shifts, needs, staff, gaps):
     text = html.escape
     shade = {shift: f"s{n % len(SHIFT_SHADES)}" for n, shift in enumerate(shifts)}
 
@@ -649,8 +727,23 @@ def sheet_html(week, shifts, staff, gaps):
     not_covered = f"Not covered: {missing}"
     sizes = sheet_sizes(staff, shifts, math.ceil(len(not_covered) / GAP_LETTERS) if gaps else 0)
 
+    jobs, by_day_rows = by_day(week, shifts, needs, staff, gaps)
+    day_rows = []
+    for n, (day, shift, cells) in enumerate(by_day_rows):
+        new_day = n == 0 or day != by_day_rows[n - 1][0]
+        shifts_that_day = sum(row[0] == day for row in by_day_rows)
+        day_rows.append(
+            f'<tr class="{"first " * new_day}{shade[shift]}">'
+            + f'<th rowspan="{shifts_that_day}">{short(day)}</th>' * new_day
+            + f"<td>{text(shift)}</td>"
+            + "".join(f'<td class="who">{text(cell)}</td>' for cell in cells) + "</tr>")
+    sizes.update(day_sizes(jobs, by_day_rows, shifts))
+
     return SHEET.substitute(
         {name: f"{size:.2f}" for name, size in sizes.items()},
+        job_count=len(jobs),
+        jobs="".join(f"<th>{text(role or 'anyone')}</th>" for role in jobs),
+        day_rows="\n".join(day_rows),
         dates=text(dates_of(week)),
         page_width=PAGE_WIDTH, title_height=TITLE_HEIGHT, days_height=DAYS_HEIGHT,
         gap_line=GAP_LINE,
@@ -674,7 +767,7 @@ def main():
     parser.add_argument("--variant", type=int, default=1, metavar="N",
                         help="try 2, 3, ... for a different arrangement of the same week")
     parser.add_argument("--sheet", action="store_true",
-                        help=f"also write {SHEET_FILE}, a one-page sheet to print for the wall")
+                        help=f"also write {SHEET_FILE} to print: the rota for the wall, then the week by day")
     args = parser.parse_args()
 
     week = week_containing(args.week or next_monday(date.today()))
@@ -683,10 +776,10 @@ def main():
     except Problem as problem:
         sys.exit(f"rota: {problem}")
     gaps = make_rota(needs, staff, random.Random(f"{week[0]} {args.variant}"), short_first)
-    print_rota(week, shifts, staff, gaps)
+    print_rota(week, shifts, needs, staff, gaps)
     if args.sheet:
         sheet = Path(SHEET_FILE)
-        sheet.write_text(sheet_html(week, shifts, staff, gaps), encoding="utf-8")
+        sheet.write_text(sheet_html(week, shifts, needs, staff, gaps), encoding="utf-8")
         print(f"\nSheet for the wall: {sheet.resolve().as_uri()}", file=sys.stderr)
     return 1 if gaps else 0
 

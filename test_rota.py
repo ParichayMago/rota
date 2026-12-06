@@ -266,7 +266,7 @@ class WorkingOutTheRota(unittest.TestCase):
         self.assertEqual(len(staff["Ann"].slots), 2)
         self.assertEqual(len(gaps), 3)
         out = io.StringIO()
-        rota.print_rota(WEEK, shifts, staff, gaps, out)
+        rota.print_rota(WEEK, shifts, needs, staff, gaps, out)
         self.assertIn("NOT COVERED", out.getvalue())
 
     def test_never_leaves_a_gap_that_could_have_been_filled(self):
@@ -323,7 +323,7 @@ class WorkingOutTheRota(unittest.TestCase):
             self.assertEqual(sorted(person.name for person in helpers), ["Bo", "Cy", "Di"])
 
             out = io.StringIO()
-            rota.print_rota(WEEK, shifts, staff, gaps, out)
+            rota.print_rota(WEEK, shifts, needs, staff, gaps, out)
             printed = " ".join(out.getvalue().split())
             self.assertIn("NOT COVERED Sat 12 open: 1 floor", printed)
             self.assertIn("Why: Bo and Di are free that day but at their max. Ann is already "
@@ -347,7 +347,7 @@ class WorkingOutTheRota(unittest.TestCase):
         gaps = rota.make_rota(needs, staff, random.Random(1))
         self.assertEqual([len(helpers) for helpers in gaps.values()], [0, 0])
         out = io.StringIO()
-        rota.print_rota(WEEK, shifts, staff, gaps, out)
+        rota.print_rota(WEEK, shifts, needs, staff, gaps, out)
         printed = " ".join(out.getvalue().split())
         self.assertIn("Why: Ann is already working that day. Bo is off. Ask: Nobody.", printed)
         self.assertNotIn("add 1 to", printed)
@@ -548,6 +548,30 @@ class WorkingOutTheRota(unittest.TestCase):
                 self.assertEqual(wanted - missing, best, f"attempt {attempt}, level {level}")
         self.assertGreater(short_weeks, 100)
 
+    def test_prints_the_week_by_day(self):
+        shifts, needs, staff, short_first = read_all(BY_DAY_CAFE)
+        gaps = rota.make_rota(needs, staff, random.Random(1), short_first)
+        check_rules(self, needs, staff, gaps)
+        out = io.StringIO()
+        rota.print_rota(WEEK, shifts, needs, staff, gaps, out)
+        printed = out.getvalue()
+        by_day = printed[printed.index("BY DAY"):printed.index("NOT COVERED")]
+        self.assertEqual(by_day.splitlines(), [
+            "BY DAY",
+            "",
+            "               floor    barista        anyone",
+            "Mon 7   open   Ann      Bo",
+            "",
+            "Tue 8   close  Ann",
+            "",
+            "Sat 12  open   Ann, Cy  Bo, (1 short)",
+            "",
+            "Sun 13  open                           Bo, Cy",
+            "        close  Ann      (1 short)",
+            "",
+        ])
+        self.assertEqual(rota.by_day(WEEK, shifts, needs, staff, gaps)[0], ["floor", "barista", None])
+
     def test_shares_shifts_in_proportion_to_max(self):
         _, needs, staff = read("""
             [shifts]
@@ -577,6 +601,26 @@ class WorkingOutTheRota(unittest.TestCase):
                                 (len(taker.slots) + 1) / taker.max_shifts, rota.busyness(giver))
 
 
+# Short on Saturday and Sunday; no need at all on Tue open or Wed to Fri.
+BY_DAY_CAFE = """
+    [shifts]
+    open: 7-12
+    close: 12-5
+    [needs]
+    mon open: 1 floor, 1 barista
+    tue close: 1 floor
+    sat open: 2 barista, 2 floor
+    sun open: 2
+    sun close: 1 barista, 1 floor
+    [staff]
+    Ann: floor, max 4
+    Bo: barista, max 3, off sun close
+    Cy: floor, max 2, off mon-tue
+    [if short]
+    sat barista
+"""
+
+
 class Tags(html.parser.HTMLParser):
     """Counts the tags in a page, and fails on anything left unclosed."""
 
@@ -601,14 +645,15 @@ class Tags(html.parser.HTMLParser):
 
 class SheetForTheWall(unittest.TestCase):
     def sheet(self, text):
-        shifts, needs, staff = read(text)
-        gaps = rota.make_rota(needs, staff, random.Random(1))
-        return rota.sheet_html(WEEK, shifts, staff, gaps), staff
+        shifts, needs, staff, short_first = read_all(text)
+        gaps = rota.make_rota(needs, staff, random.Random(1), short_first)
+        return rota.sheet_html(WEEK, shifts, needs, staff, gaps), staff
 
     def test_has_a_row_for_everyone_and_a_cell_for_every_shift_they_work(self):
         with open(EXAMPLE) as file:
             page, staff = self.sheet(file.read())
-        tags = Tags(page)
+        Tags(page)
+        tags = Tags(page.split('<div class="by-day">')[0] + "</body></html>")
         worked = sum(len(person.slots) for person in staff.values())
         self.assertEqual(tags.count["tr", None], len(staff) + 1)
         self.assertEqual(tags.count["td", None] + tags.count["td", "s0"] + tags.count["td", "s1"],
@@ -627,10 +672,13 @@ class SheetForTheWall(unittest.TestCase):
         # browser prints on less of the page than expected.
         for needs in ("mon open: 1 floor", "mon open: 5 floor"):
             page, _ = self.sheet(f"[shifts]\nopen: 7-12\n[needs]\n{needs}\n[staff]\nAnn: floor\n")
-            before, after = page.split("</table>")
-            self.assertEqual(after.split(), ["</body>", "</html>"])
-            self.assertIn('<p class="key">', before.split("<table>")[0])
-            self.assertEqual("5 floor" in needs, '<p class="gaps">' in before.split("<table>")[0])
+            first, second, after = page.split("</table>")
+            self.assertEqual(second.split()[0], '<div')  # the second page starts straight after
+            self.assertEqual(after.split(), ["</div>", "</body>", "</html>"])
+            self.assertIn('<p class="key">', first.split("<table")[0])
+            self.assertEqual("5 floor" in needs, '<p class="gaps">' in first.split("<table")[0])
+            self.assertIn('<p class="key">', second.split("<table")[0])
+            self.assertIn("break-before: page", page)
 
     def test_shows_what_is_not_covered(self):
         page, _ = self.sheet("""
@@ -643,6 +691,44 @@ class SheetForTheWall(unittest.TestCase):
             Ann: floor
         """)
         self.assertIn("Not covered: Sat 12 open (2 floor), Sun 13 open (1 more)", Tags(page).words)
+
+    def test_second_page_lists_each_shift_of_each_day_with_who_is_on_it(self):
+        page, _ = self.sheet(BY_DAY_CAFE)
+        second = page.split('<div class="by-day">')[1]
+        tags = Tags("<html><body><div>" + second)
+        self.assertEqual(tags.count["tr", None], 1)  # the job names
+        self.assertEqual(tags.count["tr", "first s0"], 3)  # Mon, Sat and Sun open
+        self.assertEqual(tags.count["tr", "first s1"], 1)  # Tue has only a close
+        self.assertEqual(tags.count["tr", "s1"], 1)  # Sunday's close, under its open
+        self.assertEqual(tags.count["td", "who"], 5 * 3)
+        words = [word for word in tags.words if word]
+        self.assertEqual(words[words.index("By day"):], [
+            "By day", "Mon 7 Dec to Sun 13 Dec 2026", "open", "7-12", "close", "12-5",
+            "floor", "barista", "anyone",
+            "Mon 7", "open", "Ann", "Bo",
+            "Tue 8", "close", "Ann",
+            "Sat 12", "open", "Ann, Cy", "Bo, (1 short)",
+            "Sun 13", "open", "Bo, Cy",
+            "close", "Ann", "(1 short)",
+        ])
+        self.assertIn('<th rowspan="2">Sun 13</th>', second)
+        self.assertIn('<th rowspan="1">Tue 8</th>', second)
+
+    def test_second_page_fits_however_many_shifts_and_names(self):
+        for shift_count in (1, 2, 5):
+            for job_count in (1, 3, 6):
+                for cell in ("Ann", "Ana-Maria, Callum, Hannah, Seun, (2 short)"):
+                    shifts = {f"shift{n}": "" for n in range(shift_count)}
+                    rows = [(day, shift, [cell] * job_count) for day in WEEK for shift in shifts]
+                    size = rota.day_sizes(list(range(job_count)), rows, shifts)
+                    height = rota.TITLE_HEIGHT + rota.DAYS_HEIGHT + len(rows) * size["day_row"]
+                    self.assertLessEqual(height, rota.PAGE_HEIGHT + 0.001)
+                    self.assertLess(size["day_size"] * 1.2, size["day_row"])
+                    job_width = (rota.PAGE_WIDTH - size["day_width"] - size["when_width"]) / job_count
+                    self.assertLess(len(cell) * rota.LETTER * size["who_size"] + 2, job_width)
+                    self.assertLess(len("shift0") * rota.LETTER * size["day_size"] + 3,
+                                    size["when_width"] + 0.001)
+                    self.assertGreater(min(size.values()), 0)
 
     def test_names_cannot_break_the_page(self):
         page, _ = self.sheet("""
