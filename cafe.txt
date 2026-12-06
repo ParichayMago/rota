@@ -1,0 +1,44 @@
+# Everything the rota is worked out from. Edit this, then run:
+#
+#     python3 rota.py
+#
+# Anything after a # is ignored. The names below are made up - replace them.
+
+[shifts]
+# name: hours (the hours are only printed, any text will do)
+early: 07:00-12:30
+late:  12:00-17:30
+
+[needs]
+# days shift: how many of each job
+# Days can be mon, sat-sun, or a date like 2026-12-25.
+# A later line replaces an earlier one for the same day and shift, so start
+# with the usual week and then list the exceptions.
+# A number on its own ("mon-sun early: 3") means any three people.
+mon-sun early: 1 barista, 1 kitchen, 1 floor
+mon-sun late:  1 barista, 1 floor
+sat-sun early: 2 barista, 1 kitchen, 2 floor
+sat-sun late:  1 barista, 1 kitchen, 1 floor
+
+[staff]
+# name: jobs they can do, max shifts a week, when they're never available
+# "off" takes days (off mon thu), a run of days (off mon-fri), and can be
+# limited to one shift (off mon-fri early). Leave out max and it's 5.
+Asha:   barista floor, max 5
+Ben:    barista, max 5, off sun
+Carmen: kitchen, max 5, off mon
+Dev:    kitchen floor, max 4
+Ellie:  barista floor, max 4, off mon-fri early
+Femi:   floor, max 5
+Grace:  barista kitchen, max 3
+Hamza:  floor, max 3, off sat
+Iris:   barista, max 4
+Jo:     kitchen floor, max 2, off mon-fri
+Kit:    floor, max 4, off wed
+Lena:   barista floor, max 3
+
+[time off]
+# name: dates they're away (year-month-day). Old dates can stay; they're ignored.
+Femi: 2026-12-12
+Iris: 2026-12-24 to 2026-12-28
+Lena: 2026-12-19 late, 2026-12-31

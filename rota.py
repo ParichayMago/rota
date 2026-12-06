@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Work out a week's cafe rota from a text file and print it.
+
+    python3 rota.py                     next week, read from cafe.txt
+    python3 rota.py other.txt           read a different file
+    python3 rota.py --week 2026-12-21   the week that date falls in
+    python3 rota.py --variant 2         a different arrangement of the same week
+
+The rules:
+  * every shift gets the people it needs, each doing a job they can do
+  * nobody works when they are off, twice in one day, or more than their max
+  * shifts are shared out so everyone gets a similar fraction of their max
+
+The same file and week always give the same rota. Different weeks are
+shuffled differently, so the same people don't get the same days every week.
+"""
+
+import argparse
+import random
+import sys
+from collections import Counter, namedtuple
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+DEFAULT_FILE = "cafe.txt"
+DEFAULT_MAX_SHIFTS = 5  # for staff whose line has no "max"
+DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+SECTIONS = ["shifts", "needs", "staff", "time off"]
+
+# One person needed on one shift. `role` is None when anyone will do;
+# `number` tells apart two people needed for the same job on the same shift.
+Slot = namedtuple("Slot", "day shift role number")
+
+
+@dataclass
+class Person:
+    name: str
+    roles: list
+    max_shifts: int = DEFAULT_MAX_SHIFTS
+    off: set = field(default_factory=set)  # (date, shift) pairs they can't work
+    slots: list = field(default_factory=list)  # what the rota gives them
+
+
+class Problem(Exception):
+    """Something in the cafe file that needs fixing."""
+
+
+# ---------------------------------------------------------------- dates
+
+def next_monday(today):
+    return today + timedelta(days=7 - today.weekday())
+
+
+def week_containing(day):
+    monday = day - timedelta(days=day.weekday())
+    return [monday + timedelta(days=n) for n in range(7)]
+
+
+def short(day):
+    return f"{day:%a} {day.day}"
+
+
+# ---------------------------------------------------------------- reading the file
+
+def read_cafe_file(path, week):
+    """Return (shifts, needs, staff) for the given week.
+
+    shifts: {shift name: hours as written}, in file order
+    needs:  {(date, shift name): {role or None: how many}}
+    staff:  {name: Person}, in file order
+    """
+    lines = split_into_sections(path)
+    shifts, needs, staff = {}, {}, {}
+    role_first_needed = {}  # role -> line number, for error messages
+
+    def for_each_line(section, handle):
+        for number, key, rest in lines[section]:
+            try:
+                handle(number, key, rest)
+            except Problem as problem:
+                raise Problem(f"{path}, line {number}: {problem}") from None
+
+    def shift_line(number, key, rest):
+        shifts[key.lower()] = rest
+
+    def needs_line(number, key, rest):
+        *day_words, shift = words_of(key)
+        if shift not in shifts:
+            raise Problem(f"'{shift}' is not one of the [shifts]")
+        if not day_words:
+            raise Problem(f"say which days need this, e.g. 'mon-fri {shift}: ...'")
+        wanted = {}
+        for part in rest.split(","):
+            count, *role = part.lower().split() or [""]
+            if len(role) > 1:
+                raise Problem(f"expected a number and one job, like '2 floor', not '{part.strip()}'")
+            role = role[0] if role else None
+            wanted[role] = wanted.get(role, 0) + whole_number(count)
+            if role and wanted[role]:
+                role_first_needed.setdefault(role, number)
+        for word in day_words:
+            for day in days_meant(word, week):
+                needs[day, shift] = wanted  # a later line replaces an earlier one
+
+    def staff_line(number, key, rest):
+        if key in staff:
+            raise Problem(f"{key} is listed twice")
+        roles, *extras = rest.split(",")
+        person = staff[key] = Person(key, roles.lower().split())
+        for extra in extras:
+            first, _, others = extra.strip().partition(" ")
+            if first.lower() == "max":
+                person.max_shifts = whole_number(others)
+            elif first.lower() == "off":
+                person.off |= off_times(others, week, shifts)
+            else:
+                raise Problem(f"expected 'max 4' or 'off mon', not '{extra.strip()}'")
+
+    def time_off_line(number, key, rest):
+        if key not in staff:
+            raise Problem(f"nobody called '{key}' in [staff]")
+        for part in rest.split(","):
+            staff[key].off |= off_times(part, week, shifts)
+
+    for_each_line("shifts", shift_line)
+    for_each_line("needs", needs_line)
+    for_each_line("staff", staff_line)
+    for_each_line("time off", time_off_line)
+
+    for section, found in [("shifts", shifts), ("needs", needs), ("staff", staff)]:
+        if not found:
+            raise Problem(f"{path}: nothing under [{section}]")
+    for role, number in role_first_needed.items():
+        if not any(role in person.roles for person in staff.values()):
+            raise Problem(f"{path}, line {number}: nobody in [staff] can do '{role}'")
+    return shifts, needs, staff
+
+
+def split_into_sections(path):
+    """Return {section: [(line number, text before the colon, text after it)]}."""
+    lines = {section: [] for section in SECTIONS}
+    section = None
+    try:
+        file = open(path, encoding="utf-8")
+    except OSError as error:
+        raise Problem(f"can't read {path}: {error.strerror}") from None
+    with file:
+        for number, line in enumerate(file, 1):
+            line = line.split("#")[0].strip()
+            if not line:
+                continue
+            if line.startswith("["):
+                section = line.strip("[] ").lower()
+                if section not in lines:
+                    known = ", ".join(f"[{name}]" for name in SECTIONS)
+                    raise Problem(f"{path}, line {number}: [{section}] should be one of {known}")
+            elif section is None:
+                raise Problem(f"{path}, line {number}: this comes before any [section] heading")
+            elif ":" not in line:
+                raise Problem(f"{path}, line {number}: expected 'something: something'")
+            else:
+                key, _, rest = line.partition(":")
+                lines[section].append((number, key.strip(), rest.strip()))
+    return lines
+
+
+def words_of(text):
+    """Lower-case words, with '2026-12-24 to 2026-12-28' joined into one word."""
+    return " ".join(text.lower().split()).replace(" to ", "..").split()
+
+
+def whole_number(text):
+    if not text.strip().isdecimal():
+        raise Problem(f"expected a number, not '{text.strip()}'")
+    return int(text)
+
+
+def days_meant(word, week):
+    """The dates in this week covered by 'mon', 'sat-sun', a date, or 'date..date'."""
+    first, _, last = word.partition("..")
+    try:
+        start, end = date.fromisoformat(first), date.fromisoformat(last or first)
+        return [day for day in week if start <= day <= end]
+    except ValueError:
+        pass
+    first, _, last = word.partition("-")
+    numbers = []
+    for name in (first, last or first):
+        matches = [n for n, full in enumerate(DAY_NAMES) if len(name) >= 3 and full.startswith(name)]
+        if not matches:
+            raise Problem(
+                f"'{word}' is not a day; use mon, sat-sun, 2026-12-24 or 2026-12-24 to 2026-12-28"
+            )
+        numbers.append(matches[0])
+    start, end = numbers
+    return [week[(start + n) % 7] for n in range((end - start) % 7 + 1)]
+
+
+def off_times(text, week, shifts):
+    """Turn 'mon tue', 'mon-fri early' or '2026-12-24 to 2026-12-28' into (date, shift) pairs."""
+    words = words_of(text)
+    only_shift = words.pop() if words and words[-1] in shifts else None
+    if not words and not only_shift:
+        raise Problem("say when they are off, e.g. 'off mon' or 'off mon-fri early'")
+    days = [day for word in words for day in days_meant(word, week)] if words else week
+    return {(day, shift) for day in days for shift in ([only_shift] if only_shift else shifts)}
+
+
+# ---------------------------------------------------------------- working out the rota
+
+def make_rota(needs, staff, shuffle):
+    """Fill each person's .slots and return the slots nobody could cover."""
+    people = [person for person in staff.values() if person.max_shifts > 0]
+    shuffle.shuffle(people)
+    slots = [
+        Slot(day, shift, role, number)
+        for (day, shift), wanted in needs.items()
+        for role, count in wanted.items()
+        for number in range(count)
+    ]
+    can_do = {
+        slot: [
+            person for person in people
+            if (slot.role is None or slot.role in person.roles)
+            and (slot.day, slot.shift) not in person.off
+        ]
+        for slot in slots
+    }
+    # Hardest to fill first. If the week can't be fully covered, the gaps are
+    # left in the slots that come last here.
+    shuffle.shuffle(slots)
+    slots.sort(key=lambda slot: len(can_do[slot]))
+
+    gaps = [slot for slot in slots if not place(slot, can_do, set())]
+    even_out(people, can_do)
+    return gaps
+
+
+def busyness(person):
+    return len(person.slots) / person.max_shifts
+
+
+def in_the_way(person, slot):
+    """The slots this person holds that stop them taking this one (any one would do)."""
+    same_day = [held for held in person.slots if held.day == slot.day]
+    if same_day:
+        return same_day
+    if len(person.slots) >= person.max_shifts:
+        return list(person.slots)
+    return []
+
+
+def place(slot, can_do, tried):
+    """Give the slot to someone, reshuffling other people's slots if that's what it takes.
+
+    Reshuffling means: someone who could do this slot hands one of theirs to
+    somebody else, who may in turn hand one on, and so on. Following every
+    such chain is what guarantees a gap is only reported when no arrangement
+    could fill it. `tried` stops the chain going round in circles.
+    """
+    tried.add(slot)
+    choices = sorted(can_do[slot], key=busyness)
+    for person in choices:
+        if not in_the_way(person, slot):
+            person.slots.append(slot)
+            return True
+    for person in choices:
+        for other in in_the_way(person, slot):
+            if other in tried:
+                continue
+            person.slots.remove(other)
+            person.slots.append(slot)
+            if place(other, can_do, tried):
+                return True
+            person.slots.remove(slot)
+            person.slots.append(other)
+    return False
+
+
+def even_out(people, can_do):
+    """Pass slots from busier people to quieter ones until no pass helps.
+
+    A pass only happens if the taker ends up less busy than the giver was,
+    so it always finishes.
+    """
+    passed = True
+    while passed:
+        passed = False
+        for giver in people:
+            for slot in list(giver.slots):
+                for taker in can_do[slot]:
+                    after = (len(taker.slots) + 1) / taker.max_shifts
+                    if not in_the_way(taker, slot) and after < busyness(giver):
+                        giver.slots.remove(slot)
+                        taker.slots.append(slot)
+                        passed = True
+                        break
+
+
+# ---------------------------------------------------------------- printing
+
+def print_rota(week, shifts, staff, gaps, out=sys.stdout):
+    # Each cell is a list of lines: the shift, then the job if the need named one.
+    headers = [""] + [short(day) for day in week] + ["Shifts"]
+    rows = []
+    for person in staff.values():
+        cells = [[person.name]]
+        for day in week:
+            slot = next((slot for slot in person.slots if slot.day == day), None)
+            cells.append([slot.shift] + ([slot.role] if slot.role else []) if slot else ["-"])
+        cells.append([str(len(person.slots))])
+        rows.append(cells)
+
+    widths = [
+        max([len(header)] + [len(line) for row in rows for line in row[column]])
+        for column, header in enumerate(headers)
+    ]
+
+    def print_line(texts):
+        print("  ".join(text.ljust(width) for text, width in zip(texts, widths)).rstrip(), file=out)
+
+    first, last = week[0], week[-1]
+    print(f"ROTA  {short(first)} {first:%b} to {short(last)} {last:%b %Y}", file=out)
+    print(file=out)
+    print_line(headers)
+    print_line(["-" * width for width in widths])
+    tall = any(len(cell) > 1 for row in rows for cell in row)
+    for row in rows:
+        for n in range(max(len(cell) for cell in row)):
+            print_line([cell[n] if n < len(cell) else "" for cell in row])
+        if tall:
+            print(file=out)
+    if not tall:
+        print(file=out)
+    print("   ".join(f"{name} = {hours}" for name, hours in shifts.items()), file=out)
+
+    if gaps:
+        print(file=out)
+        print("NOT COVERED - nobody available for:", file=out)
+        missing = Counter((slot.day, slot.shift, slot.role) for slot in gaps)
+        order = list(shifts)
+        for day, shift, role in sorted(missing, key=lambda m: (m[0], order.index(m[1]), m[2] or "")):
+            print(f"  {short(day)} {shift}: {missing[day, shift, role]} {role or 'more'}", file=out)
+
+
+# ---------------------------------------------------------------- command line
+
+def main():
+    parser = argparse.ArgumentParser(description="Work out a week's cafe rota and print it.")
+    parser.add_argument("file", nargs="?", default=DEFAULT_FILE,
+                        help=f"staff and needs (default: {DEFAULT_FILE})")
+    parser.add_argument("--week", type=date.fromisoformat, metavar="YYYY-MM-DD",
+                        help="any date in the week you want (default: next week)")
+    parser.add_argument("--variant", type=int, default=1, metavar="N",
+                        help="try 2, 3, ... for a different arrangement of the same week")
+    args = parser.parse_args()
+
+    week = week_containing(args.week or next_monday(date.today()))
+    try:
+        shifts, needs, staff = read_cafe_file(args.file, week)
+    except Problem as problem:
+        sys.exit(f"rota: {problem}")
+    gaps = make_rota(needs, staff, random.Random(f"{week[0]} {args.variant}"))
+    print_rota(week, shifts, staff, gaps)
+    return 1 if gaps else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

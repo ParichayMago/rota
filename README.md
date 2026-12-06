@@ -1,1 +1,54 @@
 # rota
+
+Works out next week's cafe rota from a text file and prints it.
+Needs Python 3 and nothing else.
+
+    python3 rota.py                     next week (Monday to Sunday), from cafe.txt
+    python3 rota.py --week 2026-12-21   the week that date falls in
+    python3 rota.py --variant 2         a different arrangement of the same week
+    python3 rota.py > rota.txt          save it to a file to print
+
+## The weekly routine
+
+1. Add anyone's days off under `[time off]` in `cafe.txt`.
+2. Run `python3 rota.py`.
+3. If you don't like how it fell, try `--variant 2`, `--variant 3`, ...
+
+The same file and week always give the same rota, so you can reprint it.
+Each week is shuffled differently, so the same people don't get the same days
+every week.
+
+## cafe.txt
+
+Four sections; `cafe.txt` has comments explaining each.
+
+| Section | Each line | Example |
+| --- | --- | --- |
+| `[shifts]` | name: hours | `early: 07:00-12:30` |
+| `[needs]` | days shift: how many of each job | `sat-sun early: 2 barista, 1 kitchen, 2 floor` |
+| `[staff]` | name: jobs, max shifts a week, regular days off | `Ellie: barista floor, max 4, off mon-fri early` |
+| `[time off]` | name: dates away | `Iris: 2026-12-24 to 2026-12-28` |
+
+In `[needs]`, a later line replaces an earlier one for the same day and shift,
+and a date works as a day, so a one-off is one more line:
+
+    mon-sun early: 1 barista, 1 kitchen, 1 floor
+    2026-12-25 early: 0
+
+## What it guarantees
+
+- Every shift gets the people it needs, each in a job they can do.
+- Nobody works when they're off, twice in one day, or more than their max.
+- Shifts are shared so everyone works a similar fraction of their max.
+
+If the week can't be covered it still prints the rota, with a `NOT COVERED`
+list at the bottom. It only does that when no arrangement would cover it.
+
+Mistakes in the file are reported with the line number.
+
+## Changing it
+
+It's one file, `rota.py`: reading the file, working out the rota, printing.
+After a change, check nothing broke with:
+
+    python3 -m unittest

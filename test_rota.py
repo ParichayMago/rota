@@ -1,0 +1,310 @@
+"""Run with:  python3 -m unittest"""
+
+import io
+import os
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import date
+
+import rota
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEEK = rota.week_containing(date(2026, 12, 7))
+MON, TUE, WED, THU, FRI, SAT, SUN = WEEK
+
+
+def read(text, week=WEEK):
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as file:
+        file.write(text)
+    try:
+        return rota.read_cafe_file(file.name, week)
+    finally:
+        os.unlink(file.name)
+
+
+def check_rules(test, needs, staff, gaps):
+    """Every rule the rota promises, checked from scratch."""
+    filled = {}
+    for person in staff.values():
+        test.assertLessEqual(len(person.slots), person.max_shifts, person.name)
+        days = [slot.day for slot in person.slots]
+        test.assertEqual(len(days), len(set(days)), f"{person.name} works twice in a day")
+        for slot in person.slots:
+            test.assertNotIn((slot.day, slot.shift), person.off, person.name)
+            if slot.role:
+                test.assertIn(slot.role, person.roles, person.name)
+            test.assertNotIn(slot, filled, "slot given to two people")
+            filled[slot] = person
+    wanted = sum(count for need in needs.values() for count in need.values())
+    test.assertEqual(len(filled) + len(gaps), wanted)
+    test.assertFalse(set(filled) & set(gaps))
+
+
+def most_coverable(needs, staff):
+    """The most slots any rota could fill, worked out a different way (max flow)."""
+    capacity = {}
+
+    def edge(a, b, amount):
+        capacity.setdefault(a, {})[b] = amount
+        capacity.setdefault(b, {}).setdefault(a, 0)
+
+    for (day, shift), need in needs.items():
+        for role, count in need.items():
+            slot = ("slot", day, shift, role)
+            edge(slot, "end", count)
+            for person in staff.values():
+                if (role is None or role in person.roles) and (day, shift) not in person.off:
+                    edge("start", person.name, person.max_shifts)
+                    edge(person.name, (person.name, day), 1)
+                    edge((person.name, day), slot, 1)
+
+    def push(node, seen):
+        if node == "end":
+            return True
+        seen.add(node)
+        for other, amount in capacity.get(node, {}).items():
+            if amount > 0 and other not in seen and push(other, seen):
+                capacity[node][other] -= 1
+                capacity[other][node] += 1
+                return True
+        return False
+
+    total = 0
+    while push("start", set()):
+        total += 1
+    return total
+
+
+class Dates(unittest.TestCase):
+    def test_next_week_starts_on_the_coming_monday(self):
+        self.assertEqual(rota.next_monday(date(2026, 12, 6)), date(2026, 12, 7))  # Sunday
+        self.assertEqual(rota.next_monday(date(2026, 12, 7)), date(2026, 12, 14))  # Monday
+        self.assertEqual(rota.next_monday(date(2026, 12, 10)), date(2026, 12, 14))  # Thursday
+        self.assertEqual(rota.next_monday(date(2026, 12, 29)), date(2027, 1, 4))
+
+    def test_week_runs_monday_to_sunday(self):
+        week = rota.week_containing(date(2026, 12, 10))
+        self.assertEqual((week[0], week[-1], len(week)), (date(2026, 12, 7), date(2026, 12, 13), 7))
+
+    def test_days_meant(self):
+        self.assertEqual(rota.days_meant("tue", WEEK), [TUE])
+        self.assertEqual(rota.days_meant("thursday", WEEK), [THU])
+        self.assertEqual(rota.days_meant("sat-sun", WEEK), [SAT, SUN])
+        self.assertEqual(rota.days_meant("sun-tue", WEEK), [SUN, MON, TUE])
+        self.assertEqual(rota.days_meant("mon-sun", WEEK), WEEK)
+        self.assertEqual(rota.days_meant("2026-12-09", WEEK), [WED])
+        self.assertEqual(rota.days_meant("2026-12-01", WEEK), [])
+        self.assertEqual(rota.days_meant("2026-12-12..2026-12-20", WEEK), [SAT, SUN])
+        for wrong in ("mo", "sunny", "2026-13-01", "mon-xyz"):
+            with self.assertRaises(rota.Problem):
+                rota.days_meant(wrong, WEEK)
+
+
+class ReadingTheFile(unittest.TestCase):
+    def test_needs_staff_and_time_off(self):
+        shifts, needs, staff = read("""
+            [shifts]
+            early: 07:00-12:30   # with a comment
+            late: 12:00-17:30
+            [needs]
+            mon-sun early: 1 barista, 2 floor
+            sat-sun early: 3
+            2026-12-08 early: 0
+            wed late: 1 Barista
+            [staff]
+            Ann: barista floor
+            Bob Smith: floor, max 2, off mon thu, off sat-sun late
+            Cy: Floor, off early
+            [time off]
+            Ann: 2026-12-09 to 2026-12-10, 2026-12-13 late
+            Cy: 2026-11-01 to 2026-11-30
+        """)
+        self.assertEqual(shifts, {"early": "07:00-12:30", "late": "12:00-17:30"})
+        self.assertEqual(needs[MON, "early"], {"barista": 1, "floor": 2})
+        self.assertEqual(needs[TUE, "early"], {None: 0})
+        self.assertEqual(needs[SAT, "early"], {None: 3})
+        self.assertEqual(needs[WED, "late"], {"barista": 1})
+        self.assertNotIn((MON, "late"), needs)
+
+        ann, bob, cy = staff["Ann"], staff["Bob Smith"], staff["Cy"]
+        self.assertEqual((ann.roles, ann.max_shifts), (["barista", "floor"], rota.DEFAULT_MAX_SHIFTS))
+        self.assertEqual(ann.off, {(WED, "early"), (WED, "late"), (THU, "early"), (THU, "late"),
+                                   (SUN, "late")})
+        self.assertEqual(bob.max_shifts, 2)
+        self.assertEqual(bob.off, {(MON, "early"), (MON, "late"), (THU, "early"), (THU, "late"),
+                                   (SAT, "late"), (SUN, "late")})
+        self.assertEqual(cy.roles, ["floor"])
+        self.assertEqual(cy.off, {(day, "early") for day in WEEK})
+
+    def test_sections_can_come_in_any_order(self):
+        _, needs, staff = read("[staff]\nAnn: floor\n[needs]\nmon open: 1 floor\n[shifts]\nopen: 9-5\n")
+        self.assertEqual((needs, list(staff)), ({(MON, "open"): {"floor": 1}}, ["Ann"]))
+
+    def test_mistakes_are_reported_with_the_line_number(self):
+        good = "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 floor\n[staff]\nAnn: floor\n"
+        read(good)
+        mistakes = {
+            "[shifts]\nopen: 9-5\n[needs]\nmon close: 1 floor\n[staff]\nAnn: floor\n": "line 4: 'close'",
+            "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 flor\n[staff]\nAnn: floor\n": "line 4: nobody",
+            "[shifts]\nopen: 9-5\n[needs]\nmno open: 1 floor\n[staff]\nAnn: floor\n": "line 4: 'mno'",
+            "[shifts]\nopen: 9-5\n[needs]\nopen: 1 floor\n[staff]\nAnn: floor\n": "line 4: say which days",
+            "[shifts]\nopen: 9-5\n[needs]\nmon open: two floor\n[staff]\nAnn: floor\n": "line 4: expected a number",
+            "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 front of house\n[staff]\nAnn: floor\n": "line 4: expected a number and one job",
+            "[shifts]\nopen: 9-5\n[needs]\nmon open: 1 floor,\n[staff]\nAnn: floor\n": "line 4: expected a number",
+            good + "Ann: floor\n": "line 7: Ann is listed twice",
+            good + "Bo: floor, 4\n": "line 7: expected 'max 4'",
+            good + "Bo: floor, max lots\n": "line 7: expected a number",
+            good + "Bo: floor, off\n": "line 7: say when",
+            good + "Bo: floor, off mon, tue\n": "line 7: expected 'max 4'",
+            good + "[time off]\nann: 2026-12-09\n": "line 8: nobody called 'ann'",
+            good + "[time off]\nAnn: 9/12\n": "line 8: '9/12' is not a day",
+            good + "[holidays]\n": "line 7: [holidays] should be one of",
+            good + "Bo floor\n": "line 7: expected 'something: something'",
+            "Ann: floor\n" + good: "line 1: this comes before",
+            "[shifts]\nopen: 9-5\n[staff]\nAnn: floor\n": "nothing under [needs]",
+        }
+        for text, expected in mistakes.items():
+            with self.subTest(expected):
+                with self.assertRaises(rota.Problem) as caught:
+                    read(text)
+                self.assertIn(expected, str(caught.exception))
+
+    def test_missing_file(self):
+        with self.assertRaises(rota.Problem) as caught:
+            rota.read_cafe_file(os.path.join(HERE, "no-such-file.txt"), WEEK)
+        self.assertIn("can't read", str(caught.exception))
+
+
+class WorkingOutTheRota(unittest.TestCase):
+    def test_example_file_is_fully_covered_every_week(self):
+        for monday in (date(2026, 12, 7), date(2026, 12, 14), date(2026, 12, 21), date(2026, 12, 28)):
+            for variant in range(1, 6):
+                week = rota.week_containing(monday)
+                _, needs, staff = rota.read_cafe_file(os.path.join(HERE, "cafe.txt"), week)
+                gaps = rota.make_rota(needs, staff, random.Random(f"{monday} {variant}"))
+                check_rules(self, needs, staff, gaps)
+                self.assertEqual(gaps, [], f"{monday} variant {variant}")
+
+    def test_reshuffles_to_fill_a_slot(self):
+        # Three days, three people who can each do one shift on two of them.
+        # Giving the first two days to the wrong pair leaves the third day
+        # with nobody unless someone is moved.
+        for seed in range(30):
+            _, needs, staff = read("""
+                [shifts]
+                open: 9-5
+                [needs]
+                mon-wed open: 1
+                [staff]
+                Ann: , max 1, off wed
+                Bo: , max 1, off tue
+                Cy: , max 1, off mon
+            """)
+            gaps = rota.make_rota(needs, staff, random.Random(seed))
+            check_rules(self, needs, staff, gaps)
+            self.assertEqual(gaps, [], f"seed {seed}")
+
+    def test_gaps_are_reported_and_printed(self):
+        shifts, needs, staff = read("""
+            [shifts]
+            early: 7-12
+            late: 12-5
+            [needs]
+            mon-wed early: 1 barista
+            mon late: 2 floor
+            [staff]
+            Ann: barista floor, max 2
+        """)
+        gaps = rota.make_rota(needs, staff, random.Random(1))
+        check_rules(self, needs, staff, gaps)
+        self.assertEqual(len(staff["Ann"].slots), 2)
+        self.assertEqual(len(gaps), 3)
+        out = io.StringIO()
+        rota.print_rota(WEEK, shifts, staff, gaps, out)
+        self.assertIn("NOT COVERED", out.getvalue())
+
+    def test_never_leaves_a_gap_that_could_have_been_filled(self):
+        roles = ["barista", "kitchen", "floor"]
+        dice = random.Random(2026)
+        for attempt in range(400):
+            shifts = ["early", "late"][: dice.randint(1, 2)]
+            needs = {}
+            for day in WEEK:
+                for shift in shifts:
+                    need = {role: dice.randint(0, 2) for role in dice.sample(roles, dice.randint(1, 3))}
+                    if dice.random() < 0.2:
+                        need[None] = dice.randint(0, 2)
+                    needs[day, shift] = need
+            staff = {}
+            for n in range(dice.randint(2, 12)):
+                off = {(day, shift) for day in WEEK for shift in shifts if dice.random() < 0.25}
+                staff[f"P{n}"] = rota.Person(
+                    f"P{n}", dice.sample(roles, dice.randint(0, 3)), dice.randint(0, 6), off)
+            wanted = sum(count for need in needs.values() for count in need.values())
+            best = most_coverable(needs, staff)
+            gaps = rota.make_rota(needs, staff, random.Random(attempt))
+            check_rules(self, needs, staff, gaps)
+            self.assertEqual(wanted - len(gaps), best, f"attempt {attempt}")
+
+    def test_shares_shifts_in_proportion_to_max(self):
+        _, needs, staff = read("""
+            [shifts]
+            open: 9-5
+            [needs]
+            mon-sun open: 2
+            [staff]
+            Ann: , max 6
+            Bo: , max 6
+            Cy: , max 6
+            Di: , max 3
+        """)
+        self.assertEqual(rota.make_rota(needs, staff, random.Random(3)), [])
+        self.assertEqual([len(person.slots) for person in staff.values()], [4, 4, 4, 2])
+
+    def test_evening_out_never_makes_anyone_far_busier_than_a_colleague_who_could_help(self):
+        for variant in range(1, 11):
+            _, needs, staff = rota.read_cafe_file(os.path.join(HERE, "cafe.txt"), WEEK)
+            rota.make_rota(needs, staff, random.Random(variant))
+            for giver in staff.values():
+                for slot in giver.slots:
+                    for taker in staff.values():
+                        able = (slot.role in taker.roles and (slot.day, slot.shift) not in taker.off
+                                and not rota.in_the_way(taker, slot))
+                        if able:
+                            self.assertGreaterEqual(
+                                (len(taker.slots) + 1) / taker.max_shifts, rota.busyness(giver))
+
+
+class CommandLine(unittest.TestCase):
+    def run_rota(self, *args, hashseed="0"):
+        return subprocess.run(
+            [sys.executable, os.path.join(HERE, "rota.py"), *args],
+            capture_output=True, text=True, cwd=HERE, env={**os.environ, "PYTHONHASHSEED": hashseed},
+        )
+
+    def test_same_week_always_prints_the_same_rota(self):
+        first = self.run_rota("--week", "2026-12-07", hashseed="1")
+        again = self.run_rota("--week", "2026-12-10", hashseed="2")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.stdout, again.stdout)
+        self.assertIn("ROTA  Mon 7 Dec to Sun 13 Dec 2026", first.stdout)
+        self.assertLessEqual(max(len(line) for line in first.stdout.splitlines()), 80)
+
+    def test_variant_and_week_change_the_rota(self):
+        first = self.run_rota("--week", "2026-12-07").stdout
+        self.assertNotEqual(first, self.run_rota("--week", "2026-12-07", "--variant", "2").stdout)
+        other_week = self.run_rota("--week", "2026-12-14").stdout
+        self.assertIn("ROTA  Mon 14 Dec to Sun 20 Dec 2026", other_week)
+
+    def test_bad_file_gives_a_plain_message(self):
+        result = self.run_rota("no-such-file.txt")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rota: can't read no-such-file.txt", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
