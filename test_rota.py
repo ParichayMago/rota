@@ -436,6 +436,16 @@ class SheetForTheWall(unittest.TestCase):
         self.assertNotIn("Not covered", page)
         self.assertIn("size: A4 landscape", page)
 
+    def test_grid_is_the_last_thing_on_the_page(self):
+        # Anything after it gets pushed onto a second page by itself when the
+        # browser prints on less of the page than expected.
+        for needs in ("mon open: 1 floor", "mon open: 5 floor"):
+            page, _ = self.sheet(f"[shifts]\nopen: 7-12\n[needs]\n{needs}\n[staff]\nAnn: floor\n")
+            before, after = page.split("</table>")
+            self.assertEqual(after.split(), ["</body>", "</html>"])
+            self.assertIn('<p class="key">', before.split("<table>")[0])
+            self.assertEqual("5 floor" in needs, '<p class="gaps">' in before.split("<table>")[0])
+
     def test_shows_what_is_not_covered(self):
         page, _ = self.sheet("""
             [shifts]
@@ -467,16 +477,19 @@ class SheetForTheWall(unittest.TestCase):
             for word in ("ab", "a-very-long-word-indeed"):
                 for gap_lines in (0, 3):
                     staff = {f"{word}{n}": rota.Person(f"{word}{n}", [word]) for n in range(count)}
-                    size = rota.sheet_sizes(staff, {word: ""}, gap_lines)
-                    height = (rota.TITLE_HEIGHT + rota.DAYS_HEIGHT + rota.KEY_HEIGHT
-                              + count * size["row_height"] + (gap_lines * rota.GAP_LINE + 4) * bool(gap_lines))
+                    size = rota.sheet_sizes(staff, {word: "07:00-12:30", word + "2": word}, gap_lines)
+                    height = (rota.TITLE_HEIGHT + rota.DAYS_HEIGHT + count * size["row_height"]
+                              + (gap_lines * rota.GAP_LINE + rota.GAP_EXTRA) * bool(gap_lines))
                     self.assertLessEqual(height, rota.PAGE_HEIGHT + 0.001)
                     # the two lines of a cell fit in the row
                     self.assertLess(size["shift_size"] * 1.05 + size["job_size"] * 1.15, size["row_height"])
                     self.assertLessEqual(size["name_size"] * 1.2, size["row_height"])
                     # and the words fit across their columns
                     day_width = (rota.PAGE_WIDTH - size["name_width"]) / 7
-                    self.assertLess(len(word) * rota.LETTER * size["shift_size"] + 2, day_width)
+                    self.assertLess((len(word) + 1) * rota.LETTER * size["shift_size"] + 2, day_width)
+                    key_letters = len(word) * 3 + 1 + len("07:00-12:30") + 12
+                    self.assertLessEqual(key_letters * rota.LETTER * size["key_size"] + rota.TITLE_WIDTH,
+                                         rota.PAGE_WIDTH + 0.001)
                     self.assertLess(len(word) * rota.LETTER * size["job_size"] + 2, day_width)
                     self.assertLess(max(map(len, staff)) * rota.LETTER * size["name_size"] + 3,
                                     size["name_width"] + 0.001)

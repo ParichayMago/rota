@@ -469,14 +469,22 @@ def explain_gap(gap, helpers, staff):
 # ---------------------------------------------------------------- the sheet for the wall
 
 # One landscape A4 page. All sizes are millimetres on the printed page.
-PAGE_WIDTH = 277  # A4 landscape (297 x 210) less a 10mm margin all round
-PAGE_HEIGHT = 180  # the same, less 10mm to spare for browsers that add to the margins
-TITLE_HEIGHT = 13
+#
+# The grid is the last thing on the page and everything else sits above it,
+# so nothing small can be pushed onto a second page by itself. A browser
+# doesn't say how much of the page it will print on: Safari, with its own
+# margins and its header and footer, was seen to fit 172mm of this and not
+# 180mm. PAGE_HEIGHT stays under that. If the bottom rows ever spill onto a
+# second page, make it smaller.
+PAGE_WIDTH = 277  # A4 landscape (297 x 210) less a 10mm margin each side
+PAGE_HEIGHT = 165
+TITLE_HEIGHT = 13  # the title, with the shift hours beside it
+TITLE_WIDTH = 150  # room kept for the title; the shift hours get the rest
 DAYS_HEIGHT = 12  # the row of day names
-KEY_HEIGHT = 8  # the line of shift hours underneath
 TALLEST_ROW = 20
 LETTER = 0.7
 GAP_LINE = 6  # one line of the "Not covered" box
+GAP_EXTRA = 6  # its padding, border and the space under it
 GAP_LETTERS = 100  # roughly how many letters fit on one of its lines
 # Background for the 1st, 2nd, ... shift, so the shifts can be told apart from
 # a distance. Greys print the same on any printer; any CSS colours will do.
@@ -494,9 +502,14 @@ SHEET = string.Template("""<!DOCTYPE html>
          font-family: Arial, Helvetica, sans-serif; }
   .hint { margin: 0; padding: 4mm 0; font-size: 4mm; color: #555; }
   @media print { .hint { display: none; } }
-  h1 { margin: 0; height: ${title_height}mm; line-height: ${title_height}mm; font-size: 8mm;
-       white-space: nowrap; overflow: hidden; }
+  .top { display: flex; justify-content: space-between; align-items: center;
+         height: ${title_height}mm; white-space: nowrap; overflow: hidden; }
+  h1 { margin: 0; font-size: 8mm; }
   h1 span { margin-left: 5mm; font-weight: normal; }
+  .key { margin: 0; font-size: ${key_size}mm; }
+  .key b { margin-left: 6mm; padding: 0.6mm 2mm; border: 0.25mm solid #777; }
+  .gaps { margin: 0 0 2mm; padding: 1mm 2mm; border: 0.6mm solid #000;
+          font-size: 4.2mm; line-height: ${gap_line}mm; font-weight: bold; }
   table { width: 100%; table-layout: fixed; border-collapse: collapse;
           border: 0.6mm solid #000; }
   /* Heavy lines under each person, light lines between days, so the eye runs along a row. */
@@ -511,19 +524,14 @@ SHEET = string.Template("""<!DOCTYPE html>
   tbody th { padding-left: 2mm; text-align: left; font-size: ${name_size}mm; }
   .shift { font-size: ${shift_size}mm; line-height: 1.05; font-weight: bold; }
   .job { font-size: ${job_size}mm; line-height: 1.15; }
-  .key { margin: 0; height: ${key_height}mm; line-height: ${key_height}mm; font-size: 4mm;
-         white-space: nowrap; overflow: hidden; }
-  .key b { margin-left: 6mm; padding: 0.6mm 2mm; border: 0.25mm solid #777; }
-  .key b:first-child { margin-left: 0; }
-  .gaps { margin: 0; padding: 1mm 2mm; border: 0.6mm solid #000;
-          font-size: 4.2mm; line-height: ${gap_line}mm; font-weight: bold; }
 $shades
 </style>
 </head>
 <body>
 <p class="hint">Print this page (Ctrl+P, or Cmd+P on a Mac). It is laid out for one
 landscape A4 sheet.</p>
-<h1>Rota<span>$dates</span></h1>
+<div class="top"><h1>Rota<span>$dates</span></h1><p class="key">$key</p></div>
+$gaps
 <table>
 <colgroup><col class="name"><col span="7"></colgroup>
 <thead>
@@ -533,8 +541,6 @@ landscape A4 sheet.</p>
 $rows
 </tbody>
 </table>
-<p class="key">$key</p>
-$gaps
 </body>
 </html>
 """)
@@ -542,8 +548,8 @@ $gaps
 
 def sheet_sizes(staff, shifts, gap_lines):
     """Type and row sizes that fill the page without running onto a second one."""
-    gaps_height = gap_lines * GAP_LINE + 4 if gap_lines else 0
-    room = PAGE_HEIGHT - TITLE_HEIGHT - DAYS_HEIGHT - KEY_HEIGHT - gaps_height
+    gaps_height = gap_lines * GAP_LINE + GAP_EXTRA if gap_lines else 0
+    room = PAGE_HEIGHT - TITLE_HEIGHT - DAYS_HEIGHT - gaps_height
     row_height = min(TALLEST_ROW, room / len(staff))
     # A cell holds two lines, the shift and the job, inside the row height.
     name_size = shift_size = row_height * 0.5
@@ -559,8 +565,10 @@ def sheet_sizes(staff, shifts, gap_lines):
     longest_job = max([len(role) for person in staff.values() for role in person.roles] + [1])
     shift_size = min(shift_size, day_width / (LETTER * longest_shift))
     job_size = min(job_size, day_width / (LETTER * longest_job))
+    key_letters = sum(len(shift) + len(hours) + 6 for shift, hours in shifts.items())
+    key_size = min(4.5, (PAGE_WIDTH - TITLE_WIDTH) / (LETTER * key_letters))
     return {"row_height": row_height, "name_width": name_width, "name_size": name_size,
-            "shift_size": shift_size, "job_size": job_size}
+            "shift_size": shift_size, "job_size": job_size, "key_size": key_size}
 
 
 def sheet_html(week, shifts, staff, gaps):
@@ -589,7 +597,7 @@ def sheet_html(week, shifts, staff, gaps):
         {name: f"{size:.2f}" for name, size in sizes.items()},
         dates=text(dates_of(week)),
         page_width=PAGE_WIDTH, title_height=TITLE_HEIGHT, days_height=DAYS_HEIGHT,
-        key_height=KEY_HEIGHT, gap_line=GAP_LINE,
+        gap_line=GAP_LINE,
         shades="\n".join(f"  .s{n} {{ background: {colour}; }}" for n, colour in enumerate(SHIFT_SHADES)),
         days="".join(f"<th>{day:%a}<small>{day.day} {day:%b}</small></th>" for day in week),
         rows="\n".join(rows),

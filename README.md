@@ -31,8 +31,12 @@ The type grows or shrinks with the number of staff so it always fills one page.
 If your browser's print window offers them, choose landscape, 100% scale and
 "background graphics" (that's what prints the grey).
 
-Anything not covered is listed in a box at the bottom of the sheet. The
-reasons and who to ask stay in the terminal.
+The shift hours sit beside the title. Anything not covered is listed in a box
+under the title; the reasons and who to ask stay in the terminal. The grid is
+the last thing on the page, so nothing can end up alone on a second page.
+
+Browsers differ in how much of the page they print on. If the bottom rows ever
+spill onto a second page, make `PAGE_HEIGHT` in `rota.py` smaller.
 
 The sizes and shades are at the top of "the sheet for the wall" in `rota.py`.
 
