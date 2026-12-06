@@ -1,5 +1,7 @@
 """Run with:  python3 -m unittest"""
 
+import collections
+import html.parser
 import io
 import os
 import random
@@ -389,12 +391,115 @@ class WorkingOutTheRota(unittest.TestCase):
                                 (len(taker.slots) + 1) / taker.max_shifts, rota.busyness(giver))
 
 
+class Tags(html.parser.HTMLParser):
+    """Counts the tags in a page, and fails on anything left unclosed."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.count, self.open_tags, self.words = collections.Counter(), [], []
+        self.feed(page)
+        self.close()
+        assert not self.open_tags, self.open_tags
+
+    def handle_starttag(self, tag, attrs):
+        self.count[tag, dict(attrs).get("class")] += 1
+        if tag not in ("meta", "col"):
+            self.open_tags.append(tag)
+
+    def handle_endtag(self, tag):
+        assert self.open_tags.pop() == tag, tag
+
+    def handle_data(self, data):
+        self.words.append(data.strip())
+
+
+class SheetForTheWall(unittest.TestCase):
+    def sheet(self, text):
+        shifts, needs, staff = read(text)
+        gaps = rota.make_rota(needs, staff, random.Random(1))
+        return rota.sheet_html(WEEK, shifts, staff, gaps), staff
+
+    def test_has_a_row_for_everyone_and_a_cell_for_every_shift_they_work(self):
+        with open(EXAMPLE) as file:
+            page, staff = self.sheet(file.read())
+        tags = Tags(page)
+        worked = sum(len(person.slots) for person in staff.values())
+        self.assertEqual(tags.count["tr", None], len(staff) + 1)
+        self.assertEqual(tags.count["td", None] + tags.count["td", "s0"] + tags.count["td", "s1"],
+                         len(staff) * 7)
+        self.assertEqual(tags.count["div", "shift"], worked)
+        self.assertEqual(tags.count["div", "job"], worked)
+        self.assertEqual(tags.count["td", "s0"],
+                         sum(slot.shift == "early" for person in staff.values() for slot in person.slots))
+        for expected in ["Mon 7 Dec to Sun 13 Dec 2026", "Asha", "Lena", "Sat", "12 Dec", "07:00-12:30"]:
+            self.assertIn(expected, tags.words)
+        self.assertNotIn("Not covered", page)
+        self.assertIn("size: A4 landscape", page)
+
+    def test_shows_what_is_not_covered(self):
+        page, _ = self.sheet("""
+            [shifts]
+            open: 7-12
+            [needs]
+            sat open: 3 floor
+            sun open: 2
+            [staff]
+            Ann: floor
+        """)
+        self.assertIn("Not covered: Sat 12 open (2 floor), Sun 13 open (1 more)", Tags(page).words)
+
+    def test_names_cannot_break_the_page(self):
+        page, _ = self.sheet("""
+            [shifts]
+            a&b: <7>
+            [needs]
+            mon a&b: 1
+            [staff]
+            Ann <b> & Co:
+        """)
+        self.assertIn("<th>Ann &lt;b&gt; &amp; Co</th>", page)
+        self.assertIn('<div class="shift">a&amp;b</div>', page)
+        self.assertIn("&lt;7&gt;", page)
+        Tags(page)
+
+    def test_fits_the_page_however_many_staff_and_however_long_the_words(self):
+        for count in (1, 5, 12, 20, 40):
+            for word in ("ab", "a-very-long-word-indeed"):
+                for gap_lines in (0, 3):
+                    staff = {f"{word}{n}": rota.Person(f"{word}{n}", [word]) for n in range(count)}
+                    size = rota.sheet_sizes(staff, {word: ""}, gap_lines)
+                    height = (rota.TITLE_HEIGHT + rota.DAYS_HEIGHT + rota.KEY_HEIGHT
+                              + count * size["row_height"] + (gap_lines * rota.GAP_LINE + 4) * bool(gap_lines))
+                    self.assertLessEqual(height, rota.PAGE_HEIGHT + 0.001)
+                    # the two lines of a cell fit in the row
+                    self.assertLess(size["shift_size"] * 1.05 + size["job_size"] * 1.15, size["row_height"])
+                    self.assertLessEqual(size["name_size"] * 1.2, size["row_height"])
+                    # and the words fit across their columns
+                    day_width = (rota.PAGE_WIDTH - size["name_width"]) / 7
+                    self.assertLess(len(word) * rota.LETTER * size["shift_size"] + 2, day_width)
+                    self.assertLess(len(word) * rota.LETTER * size["job_size"] + 2, day_width)
+                    self.assertLess(max(map(len, staff)) * rota.LETTER * size["name_size"] + 3,
+                                    size["name_width"] + 0.001)
+                    self.assertGreater(min(size.values()), 0)
+
+
 class CommandLine(unittest.TestCase):
-    def run_rota(self, *args, hashseed="0"):
+    def run_rota(self, *args, hashseed="0", cwd=HERE):
         return subprocess.run(
             [sys.executable, os.path.join(HERE, "rota.py"), EXAMPLE, *args],
-            capture_output=True, text=True, cwd=HERE, env={**os.environ, "PYTHONHASHSEED": hashseed},
+            capture_output=True, text=True, cwd=cwd, env={**os.environ, "PYTHONHASHSEED": hashseed},
         )
+
+    def test_sheet_is_written_only_when_asked_for(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plain = self.run_rota("--week", "2026-12-07", cwd=folder)
+            self.assertEqual(os.listdir(folder), [])
+            with_sheet = self.run_rota("--week", "2026-12-07", "--sheet", cwd=folder)
+            self.assertEqual(os.listdir(folder), ["rota.html"])
+            self.assertEqual(with_sheet.stdout, plain.stdout)
+            self.assertIn("rota.html", with_sheet.stderr)
+            with open(os.path.join(folder, "rota.html"), encoding="utf-8") as file:
+                self.assertIn("Mon 7 Dec to Sun 13 Dec 2026", file.read())
 
     def test_same_week_always_prints_the_same_rota(self):
         first = self.run_rota("--week", "2026-12-07", hashseed="1")

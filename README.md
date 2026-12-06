@@ -6,17 +6,35 @@ Needs Python 3 and nothing else.
     python3 rota.py                     next week (Monday to Sunday), from cafe.txt
     python3 rota.py --week 2026-12-21   the week that date falls in
     python3 rota.py --variant 2         a different arrangement of the same week
-    python3 rota.py > rota.txt          save it to a file to print
+    python3 rota.py --sheet             also write rota.html, the sheet for the wall
 
 ## The weekly routine
 
 1. Add anyone's days off under `[time off]` in `cafe.txt`.
 2. Run `python3 rota.py`.
 3. If you don't like how it fell, try `--variant 2`, `--variant 3`, ...
+4. Run it once more with `--sheet` added, open `rota.html` in your browser
+   and print it.
 
 The same file and week always give the same rota, so you can reprint it.
 Each week is shuffled differently, so the same people don't get the same days
 every week.
+
+## The sheet for the wall
+
+`--sheet` writes `rota.html` in the folder you run it from, replacing last
+week's. It is one landscape A4 page: a row per person with a heavy line under
+each, a column per day, the shift in large bold type with the job under it.
+The second shift of the day is shaded grey so opens and closes stand apart.
+The type grows or shrinks with the number of staff so it always fills one page.
+
+If your browser's print window offers them, choose landscape, 100% scale and
+"background graphics" (that's what prints the grey).
+
+Anything not covered is listed in a box at the bottom of the sheet. The
+reasons and who to ask stay in the terminal.
+
+The sizes and shades are at the top of "the sheet for the wall" in `rota.py`.
 
 ## cafe.txt
 

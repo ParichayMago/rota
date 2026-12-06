@@ -5,6 +5,7 @@
     python3 rota.py other.txt           read a different file
     python3 rota.py --week 2026-12-21   the week that date falls in
     python3 rota.py --variant 2         a different arrangement of the same week
+    python3 rota.py --sheet             also write rota.html, a sheet for the wall
 
 The rules:
   * every shift gets the people it needs, each doing a job they can do
@@ -20,14 +21,19 @@ gap is a gap and whose extra shift would cover it.
 
 import argparse
 import difflib
+import html
+import math
 import random
+import string
 import sys
 import textwrap
 from collections import namedtuple
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from pathlib import Path
 
 DEFAULT_FILE = "cafe.txt"
+SHEET_FILE = "rota.html"
 DEFAULT_MAX_SHIFTS = 5  # for staff whose line has no "max"
 DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 SECTIONS = ["shifts", "needs", "staff", "time off"]
@@ -63,6 +69,11 @@ def week_containing(day):
 
 def short(day):
     return f"{day:%a} {day.day}"
+
+
+def dates_of(week):
+    first, last = week[0], week[-1]
+    return f"{short(first)} {first:%b} to {short(last)} {last:%b %Y}"
 
 
 # ---------------------------------------------------------------- reading the file
@@ -350,6 +361,19 @@ def extra_shift_would_cover(gap, people, can_do):
 
 # ---------------------------------------------------------------- printing
 
+def slot_on(day, person):
+    return next((slot for slot in person.slots if slot.day == day), None)
+
+
+def gaps_by_job(gaps, shifts):
+    """{(day, shift, role): [gaps]} in day and shift order, so each job on a shift is listed once."""
+    order = list(shifts)
+    alike = {}
+    for gap in sorted(gaps, key=lambda g: (g.day, order.index(g.shift), g.role or "")):
+        alike.setdefault((gap.day, gap.shift, gap.role), []).append(gap)
+    return alike
+
+
 def print_rota(week, shifts, staff, gaps, out=sys.stdout):
     # Each cell is a list of lines: the shift, then the job if the need named one.
     headers = [""] + [short(day) for day in week] + ["Shifts"]
@@ -357,7 +381,7 @@ def print_rota(week, shifts, staff, gaps, out=sys.stdout):
     for person in staff.values():
         cells = [[person.name]]
         for day in week:
-            slot = next((slot for slot in person.slots if slot.day == day), None)
+            slot = slot_on(day, person)
             cells.append([slot.shift] + ([slot.role] if slot.role else []) if slot else ["-"])
         cells.append([str(len(person.slots))])
         rows.append(cells)
@@ -370,8 +394,7 @@ def print_rota(week, shifts, staff, gaps, out=sys.stdout):
     def print_line(texts):
         print("  ".join(text.ljust(width) for text, width in zip(texts, widths)).rstrip(), file=out)
 
-    first, last = week[0], week[-1]
-    print(f"ROTA  {short(first)} {first:%b} to {short(last)} {last:%b %Y}", file=out)
+    print(f"ROTA  {dates_of(week)}", file=out)
     print(file=out)
     print_line(headers)
     print_line(["-" * width for width in widths])
@@ -388,11 +411,7 @@ def print_rota(week, shifts, staff, gaps, out=sys.stdout):
     if gaps:
         print(file=out)
         print("NOT COVERED", file=out)
-        order = list(shifts)
-        alike = {}  # gaps for the same job on the same shift are explained once
-        for gap in sorted(gaps, key=lambda g: (g.day, order.index(g.shift), g.role or "")):
-            alike.setdefault((gap.day, gap.shift, gap.role), []).append(gap)
-        for (day, shift, role), same in alike.items():
+        for (day, shift, role), same in gaps_by_job(gaps, shifts).items():
             print(file=out)
             print(f"  {short(day)} {shift}: {len(same)} {role or 'more'}", file=out)
             why, ask = explain_gap(same[0], gaps[same[0]], staff)
@@ -447,6 +466,139 @@ def explain_gap(gap, helpers, staff):
     return " ".join(why), " ".join(ask)
 
 
+# ---------------------------------------------------------------- the sheet for the wall
+
+# One landscape A4 page. All sizes are millimetres on the printed page.
+PAGE_WIDTH = 277  # A4 landscape (297 x 210) less a 10mm margin all round
+PAGE_HEIGHT = 180  # the same, less 10mm to spare for browsers that add to the margins
+TITLE_HEIGHT = 13
+DAYS_HEIGHT = 12  # the row of day names
+KEY_HEIGHT = 8  # the line of shift hours underneath
+TALLEST_ROW = 20
+LETTER = 0.7
+GAP_LINE = 6  # one line of the "Not covered" box
+GAP_LETTERS = 100  # roughly how many letters fit on one of its lines
+# Background for the 1st, 2nd, ... shift, so the shifts can be told apart from
+# a distance. Greys print the same on any printer; any CSS colours will do.
+SHIFT_SHADES = ["#ffffff", "#d0d0d0", "#ececec", "#b8b8b8"]
+
+SHEET = string.Template("""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rota $dates</title>
+<style>
+  @page { size: A4 landscape; margin: 10mm; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0 auto; max-width: ${page_width}mm; color: #000;
+         font-family: Arial, Helvetica, sans-serif; }
+  .hint { margin: 0; padding: 4mm 0; font-size: 4mm; color: #555; }
+  @media print { .hint { display: none; } }
+  h1 { margin: 0; height: ${title_height}mm; line-height: ${title_height}mm; font-size: 8mm;
+       white-space: nowrap; overflow: hidden; }
+  h1 span { margin-left: 5mm; font-weight: normal; }
+  table { width: 100%; table-layout: fixed; border-collapse: collapse;
+          border: 0.6mm solid #000; }
+  /* Heavy lines under each person, light lines between days, so the eye runs along a row. */
+  th, td { padding: 0 1mm; text-align: center; vertical-align: middle;
+           white-space: nowrap; overflow: hidden;
+           border-top: 0.6mm solid #000; border-bottom: 0.6mm solid #000;
+           border-left: 0.25mm solid #777; }
+  col.name { width: ${name_width}mm; }
+  thead th { height: ${days_height}mm; font-size: 6mm; line-height: 1; }
+  thead small { display: block; margin-top: 0.6mm; font-size: 3.4mm; font-weight: normal; }
+  tbody tr { height: ${row_height}mm; }
+  tbody th { padding-left: 2mm; text-align: left; font-size: ${name_size}mm; }
+  .shift { font-size: ${shift_size}mm; line-height: 1.05; font-weight: bold; }
+  .job { font-size: ${job_size}mm; line-height: 1.15; }
+  .key { margin: 0; height: ${key_height}mm; line-height: ${key_height}mm; font-size: 4mm;
+         white-space: nowrap; overflow: hidden; }
+  .key b { margin-left: 6mm; padding: 0.6mm 2mm; border: 0.25mm solid #777; }
+  .key b:first-child { margin-left: 0; }
+  .gaps { margin: 0; padding: 1mm 2mm; border: 0.6mm solid #000;
+          font-size: 4.2mm; line-height: ${gap_line}mm; font-weight: bold; }
+$shades
+</style>
+</head>
+<body>
+<p class="hint">Print this page (Ctrl+P, or Cmd+P on a Mac). It is laid out for one
+landscape A4 sheet.</p>
+<h1>Rota<span>$dates</span></h1>
+<table>
+<colgroup><col class="name"><col span="7"></colgroup>
+<thead>
+<tr><th></th>$days</tr>
+</thead>
+<tbody>
+$rows
+</tbody>
+</table>
+<p class="key">$key</p>
+$gaps
+</body>
+</html>
+""")
+
+
+def sheet_sizes(staff, shifts, gap_lines):
+    """Type and row sizes that fill the page without running onto a second one."""
+    gaps_height = gap_lines * GAP_LINE + 4 if gap_lines else 0
+    room = PAGE_HEIGHT - TITLE_HEIGHT - DAYS_HEIGHT - KEY_HEIGHT - gaps_height
+    row_height = min(TALLEST_ROW, room / len(staff))
+    # A cell holds two lines, the shift and the job, inside the row height.
+    name_size = shift_size = row_height * 0.5
+    job_size = row_height * 0.3
+    # Narrow the type if the longest name, shift or job wouldn't fit its
+    # column. LETTER is how wide a letter is, as a share of the type size, in
+    # a wide typeface; the 5 and 3 are room for the padding at each side.
+    longest_name = max(len(person.name) for person in staff.values())
+    name_width = min(longest_name * LETTER * name_size + 5, PAGE_WIDTH / 4)
+    name_size = min(name_size, (name_width - 5) / (LETTER * longest_name))
+    day_width = (PAGE_WIDTH - name_width) / 7 - 3
+    longest_shift = max(len(shift) for shift in shifts)
+    longest_job = max([len(role) for person in staff.values() for role in person.roles] + [1])
+    shift_size = min(shift_size, day_width / (LETTER * longest_shift))
+    job_size = min(job_size, day_width / (LETTER * longest_job))
+    return {"row_height": row_height, "name_width": name_width, "name_size": name_size,
+            "shift_size": shift_size, "job_size": job_size}
+
+
+def sheet_html(week, shifts, staff, gaps):
+    text = html.escape
+    shade = {shift: f"s{n % len(SHIFT_SHADES)}" for n, shift in enumerate(shifts)}
+
+    rows = []
+    for person in staff.values():
+        cells = []
+        for day in week:
+            slot = slot_on(day, person)
+            if slot:
+                job = f'<div class="job">{text(slot.role)}</div>' if slot.role else ""
+                cells.append(f'<td class="{shade[slot.shift]}">'
+                             f'<div class="shift">{text(slot.shift)}</div>{job}</td>')
+            else:
+                cells.append("<td></td>")
+        rows.append(f"<tr><th>{text(person.name)}</th>{''.join(cells)}</tr>")
+
+    missing = ", ".join(f"{short(day)} {shift} ({len(same)} {role or 'more'})"
+                        for (day, shift, role), same in gaps_by_job(gaps, shifts).items())
+    not_covered = f"Not covered: {missing}"
+    sizes = sheet_sizes(staff, shifts, math.ceil(len(not_covered) / GAP_LETTERS) if gaps else 0)
+
+    return SHEET.substitute(
+        {name: f"{size:.2f}" for name, size in sizes.items()},
+        dates=text(dates_of(week)),
+        page_width=PAGE_WIDTH, title_height=TITLE_HEIGHT, days_height=DAYS_HEIGHT,
+        key_height=KEY_HEIGHT, gap_line=GAP_LINE,
+        shades="\n".join(f"  .s{n} {{ background: {colour}; }}" for n, colour in enumerate(SHIFT_SHADES)),
+        days="".join(f"<th>{day:%a}<small>{day.day} {day:%b}</small></th>" for day in week),
+        rows="\n".join(rows),
+        key="".join(f'<b class="{shade[shift]}">{text(shift)}</b> {text(hours)}'
+                    for shift, hours in shifts.items()),
+        gaps=f'<p class="gaps">{text(not_covered)}</p>' if gaps else "",
+    )
+
+
 # ---------------------------------------------------------------- command line
 
 def main():
@@ -457,6 +609,8 @@ def main():
                         help="any date in the week you want (default: next week)")
     parser.add_argument("--variant", type=int, default=1, metavar="N",
                         help="try 2, 3, ... for a different arrangement of the same week")
+    parser.add_argument("--sheet", action="store_true",
+                        help=f"also write {SHEET_FILE}, a one-page sheet to print for the wall")
     args = parser.parse_args()
 
     week = week_containing(args.week or next_monday(date.today()))
@@ -466,6 +620,10 @@ def main():
         sys.exit(f"rota: {problem}")
     gaps = make_rota(needs, staff, random.Random(f"{week[0]} {args.variant}"))
     print_rota(week, shifts, staff, gaps)
+    if args.sheet:
+        sheet = Path(SHEET_FILE)
+        sheet.write_text(sheet_html(week, shifts, staff, gaps), encoding="utf-8")
+        print(f"\nSheet for the wall: {sheet.resolve().as_uri()}", file=sys.stderr)
     return 1 if gaps else 0
 
 
