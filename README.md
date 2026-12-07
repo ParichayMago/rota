@@ -7,21 +7,25 @@ Needs Python 3 and nothing else.
     python3 rota.py --week 2026-12-21   the week that date falls in
     python3 rota.py --variant 2         a different arrangement of the same week
     python3 rota.py --sheet             also write rota.html, the sheet for the wall
+    python3 rota.py --given-out         remember this rota as the one people have
 
 ## The weekly routine
 
 1. Add anyone's days off under `[time off]` in `cafe.txt`.
 2. Run `python3 rota.py`.
 3. If you don't like how it fell, try `--variant 2`, `--variant 3`, ...
-4. Run it once more with `--sheet` added, open `rota.html` in your browser
-   and print it.
+4. Run it once more with `--sheet --given-out` added, open `rota.html` in
+   your browser and print it. `--given-out` remembers this as the rota people
+   have, so that anything you change afterwards leaves everyone else's shifts
+   alone (see "After the rota has gone out").
 
 Under the rota it prints the same week by day: each shift with who is on it
 in which job, so you can see a whole shift at a glance.
 
 The same file and week always give the same rota, so you can reprint it.
 Each week is shuffled differently, so the same people don't get the same days
-every week.
+every week. Once a week has been given out, its rota is the one you gave out,
+changed only as far as the file has changed since.
 
 ## The sheet for the wall
 
@@ -118,8 +122,8 @@ ways to put it in:
   section) and leave their max alone. They are put on it and nobody else is
   moved, so a rota you've already shown people stays as it was.
 - If they'll do an extra shift anywhere, add 1 to their max and run again.
-  The whole week is worked out afresh: their extra shift may land on any day,
-  and other people's shifts move too.
+  Their extra shift may land on any day. Before the rota has been given out
+  that works the whole week out afresh, so other people's shifts move too.
 
 ## Putting someone on a particular shift
 
@@ -142,9 +146,9 @@ few people's days as it can:
 - Shifts are not shared out again afterwards, so the week may be slightly
   less even than it was.
 
-For it to be the rota you showed people plus this one change, the rest of the
-file has to be as it was when you printed that one: a change to someone's max
-or days off works the week out afresh.
+That is how a fixed shift behaves in a rota you haven't given out: any other
+change to the file still works the week out afresh. Once it has been given
+out, every change is treated this carefully (next section).
 
 The details:
 
@@ -161,6 +165,41 @@ The details:
   can stay in the file.
 - The shift has to need them. To have someone there on top of the usual
   number, raise that date's line in `[needs]` first.
+
+## After the rota has gone out
+
+When you give a rota out, run it with `--given-out`:
+
+    python3 rota.py --sheet --given-out
+
+That saves the rota beside the cafe file, as `cafe-given-out-2026-12-14.txt`
+for the week starting Monday 14 December. From then on, whatever you change
+in `cafe.txt` for that week (time off, a max, `[needs]`, a fixed shift), the
+rota is the one you gave out with as few people's days changed as possible,
+not a new one worked out from nothing. Under the rota it lists exactly who
+is affected:
+
+    CHANGES to the rota given out
+
+      Niamh  Sat 19  close barista  ->  open barista
+      Lucy   Sat 19  open barista   ->  off
+
+- Running it to look changes nothing that is remembered. Once you've told
+  those people, run it with `--given-out` again, so the next change starts
+  from the rota they now have.
+- Other people are moved only when a shift would otherwise be left uncovered
+  that needn't be, and where the gaps fall still follows the order in "When
+  you're short". Above, nobody was free to take Lucy's Saturday open, so one
+  of the two baristas on the quieter close covers it and the close goes short.
+- Someone who was given an extra shift by fixing it keeps it.
+- Shifts are not shared out again, and `--variant` no longer rearranges the
+  week.
+- The saved file is a plain list, a line for each person. If what people were
+  told differs from it, say two of them swapped, edit it to match.
+- To work the week out from nothing again, delete the file. Files for weeks
+  gone by can be deleted too.
+- Without `--week` you get next week. For a week that has already started,
+  say which: `python3 rota.py --week 2026-12-14`.
 
 Mistakes in the file are reported with the line number. That includes a
 misspelt job: one on a staff line that nothing in `[needs]` asks for.

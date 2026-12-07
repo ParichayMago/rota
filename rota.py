@@ -6,6 +6,7 @@
     python3 rota.py --week 2026-12-21   the week that date falls in
     python3 rota.py --variant 2         a different arrangement of the same week
     python3 rota.py --sheet             also write rota.html to print for the wall
+    python3 rota.py --given-out         remember this rota as the one people have
 
 The rules:
   * every shift gets the people it needs, each doing a job they can do
@@ -20,6 +21,10 @@ The rules:
 The same file and week always give the same rota. Different weeks are
 shuffled differently, so the same people don't get the same days every week.
 
+Once a week's rota is remembered as given out, the rota for that week is no
+longer worked out from nothing: it is the one given out, changed as little
+as the file now needs.
+
 It prints the rota with a row for each person, then the same week by day
 with who is on each shift. If a shift can't be covered, that is followed by
 why each gap is a gap and whose extra shift would cover it.
@@ -33,7 +38,7 @@ import random
 import string
 import sys
 import textwrap
-from collections import deque, namedtuple
+from collections import Counter, deque, namedtuple
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -356,17 +361,80 @@ def room_for(people, wanted):
                for role, count in wanted.items())
 
 
+# ---------------------------------------------------------------- the rota given out
+
+def given_out_file(cafe_file, week):
+    """Where a week's given-out rota is kept: beside the cafe file, named after it and the Monday."""
+    cafe_file = Path(cafe_file)
+    return cafe_file.with_name(f"{cafe_file.stem}-given-out-{week[0]}.txt")
+
+
+def read_given_out(path, week):
+    """Return {name: {date: (shift, job or None)}}, or None if this week's rota hasn't been given out."""
+    try:
+        file = open(path, encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise Problem(f"can't read {path}: {error.strerror}") from None
+    given_out = {}
+    with file:
+        for number, line in enumerate(file, 1):
+            name, colon, rest = line.split("#")[0].strip().partition(":")
+            if not name.strip():
+                continue
+            days = given_out.setdefault(name.strip(), {})
+            for part in rest.split(","):
+                words = part.lower().split()
+                try:
+                    day = date.fromisoformat(words[0]) if 2 <= len(words) <= 3 else None
+                except ValueError:
+                    day = None
+                if not colon or (words and not day):
+                    raise Problem(f"{path}, line {number}: expected 'name: date shift job, ...', "
+                                  f"like 'Ann: {week[0]} open floor'")
+                if day in week:
+                    days[day] = (words[1], words[2] if len(words) == 3 else None)
+    return given_out
+
+
+def write_given_out(path, week, staff):
+    lines = [f"# The rota given out for {dates_of(week)}.",
+             "# While this file is here, that week's rota is this one, changed as little",
+             "# as the cafe file needs. To work the week out from nothing, delete it.",
+             "# If what people were told differs from this, edit it to match."]
+    for person in staff.values():
+        shifts = ", ".join(" ".join(filter(None, [str(slot.day), slot.shift, slot.role]))
+                           for slot in sorted(person.slots))
+        if shifts:
+            lines.append(f"{person.name}: {shifts}")
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def changes_since(given_out, week, staff):
+    """[(name, date, what they had, what they have now)] for each day that differs; None means off."""
+    changes = []
+    for name in list(staff) + [name for name in given_out if name not in staff]:
+        had = given_out.get(name, {})
+        has = {slot.day: (slot.shift, slot.role) for slot in staff[name].slots} if name in staff else {}
+        changes += [(name, day, had.get(day), has.get(day)) for day in week if had.get(day) != has.get(day)]
+    return changes
+
+
 # ---------------------------------------------------------------- working out the rota
 
-def make_rota(needs, staff, shuffle, short_first=()):
+def make_rota(needs, staff, shuffle, short_first=(), given_out=None):
     """Fill each person's .slots and return the gaps.
 
     The gaps are {slot nobody could cover: the people whose doing one shift
     over their max would get it covered}. `short_first` says where gaps
     should go if there have to be some: see how_much_each_matters.
 
-    Fixed shifts are put into the rota the week would have had without
-    them, moving as few people as that takes: see fit_in_fixed_shifts.
+    `given_out` is the rota people already have for this week, if there is
+    one, as {name: {date: (shift, job)}}. Then the rota is that one, changed
+    as little as possible to fit the needs and staff as they are now.
+    Otherwise it is worked out from nothing, and any fixed shifts are put
+    into it, again changing as little as possible. See keep_what_we_can.
     """
     people = [person for person in staff.values() if person.max_shifts > 0]
     shuffle.shuffle(people)
@@ -377,18 +445,22 @@ def make_rota(needs, staff, shuffle, short_first=()):
         for number in range(count)
     ]
     shuffle.shuffle(slots)
-    matters = how_much_each_matters(slots, short_first)
+    before = given_out
+    already_short = short_in(given_out, slots) if given_out is not None else ()
+    matters = how_much_each_matters(slots, short_first, already_short)
     slots.sort(key=matters.get, reverse=True)  # slots that tie stay in their shuffled order
-    if any(person.fixed for person in staff.values()):
+    if before is None and any(person.fixed for person in staff.values()):
         unfixed = [replace(person, fixed={}, slots=[]) for person in people]
         share_out(unfixed, slots)
-        before = {person.name: person.slots for person in unfixed}
+        before = {person.name: {slot.day: (slot.shift, slot.role) for slot in person.slots}
+                  for person in unfixed}
+    if before is None:
+        share_out(people, slots)
+    else:
         only_fixed = [person for person in staff.values() if person.fixed and person not in people]
-        fit_in_fixed_shifts(people + only_fixed, slots, matters, before)
+        keep_what_we_can(people + only_fixed, slots, matters, before)
         for person in people:
             person.limit = max(person.max_shifts, len(person.slots))
-    else:
-        share_out(people, slots)
     can_do = {slot: [person for person in people if can_work(person, slot)] for slot in slots}
     taken = {slot for person in staff.values() for slot in person.slots}
     return {gap: extra_shift_would_cover(gap, people, can_do) for gap in slots if gap not in taken}
@@ -403,7 +475,13 @@ def can_work(person, slot):
     return (slot.day, slot.shift) not in person.off
 
 
-def how_much_each_matters(slots, short_first):
+def short_in(given_out, slots):
+    """The slots nobody was on in the rota given out."""
+    on = Counter((day, shift, role) for days in given_out.values() for day, (shift, role) in days.items())
+    return {slot for slot in slots if slot.number >= on[slot.day, slot.shift, slot.role]}
+
+
+def how_much_each_matters(slots, short_first, already_short=()):
     """{slot: a score, higher the more it matters that the slot is covered}.
 
     A slot is only left as a gap when it can't be filled without emptying one
@@ -415,13 +493,19 @@ def how_much_each_matters(slots, short_first):
       2. within those, the shifts that need the fewest people that day
       3. within those, one slot from each shift before a second from any of
          them, and on each shift a job with two people before a job with one
+
+    Which of a shift's slots it gives up first is otherwise down to the order
+    they come in, which is shuffled. The slots in `already_short` come ahead
+    of that: where a rota that has been given out is short, it stays short
+    there, not somewhere else on the same shift.
     """
     same_shift = {}
     for slot in slots:
         same_shift.setdefault((slot.day, slot.shift), []).append(slot)
     turn = {}  # 0 for the slot its shift would give up first, 1 for the next, ...
     for shift_slots in same_shift.values():
-        for n, slot in enumerate(sorted(shift_slots, key=lambda slot: -slot.number)):
+        in_turn = sorted(shift_slots, key=lambda slot: (slot not in already_short, -slot.number))
+        for n, slot in enumerate(in_turn):
             turn[slot] = n
 
     def give_up(slot):
@@ -552,20 +636,22 @@ def extra_shift_would_cover(gap, people, can_do):
     return helpers
 
 
-def fit_in_fixed_shifts(people, slots, matters, before):
-    """Give everyone their .slots with the fixed shifts in, changing `before` as little as possible.
+def keep_what_we_can(people, slots, matters, before):
+    """Give everyone their .slots, changing the rota `before` as little as possible.
 
-    `before` is {name: the slots they had} in the rota worked out as if
-    nothing were fixed. The new rota is, in this order:
+    `before` is {name: {date: (shift, job)}}: the rota given out, or else
+    the one worked out as if nothing were fixed. The new rota is, in this
+    order:
 
-      1. everyone on their fixed shifts
+      1. within today's rules: everyone on their fixed shifts, nobody on a
+         shift they are now off for or on a job that is no longer needed
       2. covered as well as it can then be, by the same measure as ever:
          no slot is a gap that could be filled without emptying one that
          matters as much or more
-      3. with nobody over their max who needn't be. Only someone with a
-         fixed shift can be, and only by keeping the other shifts they had:
-         that is what makes a fixed shift an extra one when the week would
-         be worse covered without it
+      3. with nobody newly over their max who needn't be. Only someone with
+         a fixed shift can be over, and only by keeping the other shifts
+         they had: that is what makes a fixed shift an extra one when the
+         week would be worse covered without it
       4. of all the rotas like that, the one where the fewest days change
          for anybody: a day counts as changed if they work a different
          shift or job on it, or work it instead of being off, or the other
@@ -592,8 +678,8 @@ def fit_in_fixed_shifts(people, slots, matters, before):
         arcs.append([])
         return len(arcs) - 1
 
-    def arc(a, b, room, cost):
-        arcs[a].append([b, max(room, 0), cost, len(arcs[b])])
+    def arc(a, b, cost):
+        arcs[a].append([b, 1, cost, len(arcs[b])])
         arcs[b].append([a, 0, -cost, len(arcs[a]) - 1])
 
     # No more than len(slots) units flow, so each of these outweighs all the
@@ -610,29 +696,31 @@ def fit_in_fixed_shifts(people, slots, matters, before):
     slot_nodes = {}
     for slot in slots:
         slot_nodes[slot] = node()
-        arc(slot_nodes[slot], END, 1, -worth[matters[slot]])
+        arc(slot_nodes[slot], END, -worth[matters[slot]])
     taking = []  # (person, slot, the arc that is used up if they take it)
     for person in people:
-        had = {slot.day: (slot.shift, slot.role) for slot in before.get(person.name, [])}
-        staying = sum(day not in person.fixed for day in had)
+        had = before.get(person.name, {})
+        most = person.max_shifts
+        if person.fixed:  # they may keep what they had on their other days as well
+            most = max(most, len(person.fixed) + sum(day not in person.fixed for day in had))
         me = node()
-        arc(START, me, len(had), -shift_more_or_fewer)
-        arc(START, me, person.max_shifts - len(had), shift_more_or_fewer)
-        arc(START, me, staying + len(person.fixed) - person.max_shifts, over_max + shift_more_or_fewer)
+        for n in range(most):  # their 1st shift, their 2nd, ...
+            arc(START, me, (shift_more_or_fewer if n >= len(had) else -shift_more_or_fewer)
+                + (over_max if n >= max(person.max_shifts, len(had)) else 0))
         days = {}
         for slot in slots:
             if not can_work(person, slot):
                 continue
             if slot.day not in days:
                 days[slot.day] = node()
-                arc(me, days[slot.day], 1, 0)
+                arc(me, days[slot.day], 0)
             if had.get(slot.day) == (slot.shift, slot.role):
                 cost = -changed_day
             else:
                 cost = 0 if slot.day in had else changed_day
             if slot.day in person.fixed:
                 cost -= fixed_worth
-            arc(days[slot.day], slot_nodes[slot], 1, cost)
+            arc(days[slot.day], slot_nodes[slot], cost)
             taking.append((person, slot, arcs[days[slot.day]][-1]))
 
     while True:
@@ -704,7 +792,7 @@ def by_day(week, shifts, needs, staff, gaps):
     return jobs, rows
 
 
-def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout):
+def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout, given_out=None):
     # Each cell is a list of lines: the shift, then the job if the need named one.
     headers = [""] + [short(day) for day in week] + ["Shifts"]
     rows = []
@@ -757,6 +845,27 @@ def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout):
     for row in table:
         print_line(row)
 
+    if given_out is not None:
+        def said(cell):
+            return " ".join(filter(None, cell)) if cell else "off"
+
+        changes = [("  " + name, short(day), said(had), "->", said(has))
+                   for name, day, had, has in changes_since(given_out, week, staff)]
+        print(file=out)
+        if changes:
+            print("CHANGES to the rota given out", file=out)
+            print(file=out)
+            widths = [max(len(row[column]) for row in changes) for column in range(5)]
+            for row in changes:
+                print_line(row)
+            print(file=out)
+            print(textwrap.fill(
+                "Nobody else's week is different. Once you have told these people, run "
+                "again with --given-out so that later changes start from this rota.", 78,
+                initial_indent="  ", subsequent_indent="  "), file=out)
+        else:
+            print("No changes to the rota given out.", file=out)
+
     if gaps:
         print(file=out)
         print("NOT COVERED", file=out)
@@ -773,8 +882,8 @@ def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout):
                 "Each extra shift covers one gap. If it is the gap itself they will do, "
                 "list it under [fixed shifts] and run again: they are put on it and "
                 "nobody else is moved. Otherwise add 1 to their max in the file and run "
-                "again: the week is worked out afresh, so their extra shift may land "
-                "on any day.", 78, initial_indent="  ",
+                "again: their extra shift may land on any day, and other people's "
+                "shifts may move to make use of it.", 78, initial_indent="  ",
                 subsequent_indent="  "), file=out)
 
 
@@ -1022,17 +1131,25 @@ def main():
                         help="any date in the week you want (default: next week)")
     parser.add_argument("--variant", type=int, default=1, metavar="N",
                         help="try 2, 3, ... for a different arrangement of the same week")
+    parser.add_argument("--given-out", action="store_true",
+                        help="remember this rota as the one people have, so that later "
+                             "changes to this week leave everyone else's shifts alone")
     parser.add_argument("--sheet", action="store_true",
                         help=f"also write {SHEET_FILE} to print: the rota for the wall, then the week by day")
     args = parser.parse_args()
 
     week = week_containing(args.week or next_monday(date.today()))
+    kept_in = given_out_file(args.file, week)
     try:
         shifts, needs, staff, short_first = read_cafe_file(args.file, week)
+        given_out = read_given_out(kept_in, week)
     except Problem as problem:
         sys.exit(f"rota: {problem}")
-    gaps = make_rota(needs, staff, random.Random(f"{week[0]} {args.variant}"), short_first)
-    print_rota(week, shifts, needs, staff, gaps)
+    gaps = make_rota(needs, staff, random.Random(f"{week[0]} {args.variant}"), short_first, given_out)
+    print_rota(week, shifts, needs, staff, gaps, given_out=given_out)
+    if args.given_out:
+        write_given_out(kept_in, week, staff)
+        print(f"\nRemembered as given out, in {kept_in.name}", file=sys.stderr)
     if args.sheet:
         sheet = Path(SHEET_FILE)
         sheet.write_text(sheet_html(week, shifts, needs, staff, gaps), encoding="utf-8")
