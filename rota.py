@@ -25,7 +25,8 @@ shuffled differently, so the same people don't get the same days every week.
 
 Once a week's rota is remembered as given out, the rota for that week is no
 longer worked out from nothing: it is the one given out, changed as little
-as the file now needs.
+as the file now needs. Anyone it has opening the morning after they closed
+stays on both: only a change that would add another is steered away from it.
 
 It prints the rota with a row for each person, then the same week by day
 with who is on each shift. If a shift can't be covered, that is followed by
@@ -452,6 +453,8 @@ def make_rota(needs, staff, shuffle, short_first=(), given_out=None, nights=None
 
     `nights` is a ShortNights if nobody should open the morning after they
     closed. That gives way only to covering the week as well as it can be.
+    A rota given out is left with the short nights it has: only new ones
+    are kept out of it.
     """
     people = [person for person in staff.values() if person.max_shifts > 0]
     shuffle.shuffle(people)
@@ -474,7 +477,8 @@ def make_rota(needs, staff, shuffle, short_first=(), given_out=None, nights=None
         share_out(people, slots, matters, nights)
     else:
         only_fixed = [person for person in staff.values() if person.fixed and person not in people]
-        keep_what_we_can(people + only_fixed, slots, matters, before, nights)
+        keep_what_we_can(people + only_fixed, slots, matters, before, nights,
+                         short_nights_given_out(given_out, nights))
         for person in people:
             person.limit = max(person.max_shifts, len(person.slots))
     can_do = {slot: [person for person in people if can_work(person, slot)] for slot in slots}
@@ -520,6 +524,20 @@ def short_night(person, slot, nights, without=None):
     else:
         return False
     return any((held.day, held.shift) == other for held in person.slots if held is not without)
+
+
+def short_nights_given_out(given_out, nights):
+    """{(name, the date they close before opening the next morning)} in a rota given out, if there is one."""
+    if given_out is None or nights is None:
+        return set()
+    found = set()
+    for name, days in given_out.items():
+        for day, (shift, _) in days.items():
+            eve = day - timedelta(days=1)
+            if shift == nights.open and (days.get(eve, ("",))[0] == nights.close
+                                         or (day == nights.monday and name in nights.already)):
+                found.add((name, eve))
+    return found
 
 
 def short_nights_in(staff, nights):
@@ -712,7 +730,7 @@ def extra_shift_would_cover(gap, people, can_do):
     return helpers
 
 
-def keep_what_we_can(people, slots, matters, before, nights=None):
+def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=()):
     """Give everyone their .slots, changing the rota `before` as little as possible.
 
     `before` is {name: {date: (shift, job)}}: the rota given out, or else
@@ -724,7 +742,10 @@ def keep_what_we_can(people, slots, matters, before, nights=None):
       2. covered as well as it can then be, by the same measure as ever:
          no slot is a gap that could be filled without emptying one that
          matters as much or more
-      3. with as few short nights as possible, if `nights` says what one is
+      3. with as few short nights as possible, if `nights` says what one is.
+         Those in `left_alone`, as (name, date of the close), don't count:
+         they are the ones in a rota given out, which is not changed to be
+         rid of them
       4. with nobody newly over their max who needn't be. Only someone with
          a fixed shift can be over, and only by keeping the other shifts
          they had: that is what makes a fixed shift an extra one when the
@@ -809,7 +830,9 @@ def keep_what_we_can(people, slots, matters, before, nights=None):
                 cost = 0 if slot.day in had else changed_day
             if slot.day in person.fixed:
                 cost -= fixed_worth
-            if nights and (slot.day, slot.shift) == (nights.monday, nights.open) and person.name in nights.already:
+            if (nights and (slot.day, slot.shift) == (nights.monday, nights.open)
+                    and person.name in nights.already
+                    and (person.name, slot.day - timedelta(days=1)) not in left_alone):
                 cost += a_short_night  # they closed the night before the week starts
             arc(days[slot.day], slot_nodes[slot], cost)
             taking.append((person, slot, days[slot.day], len(arcs[days[slot.day]]) - 1))
@@ -859,10 +882,11 @@ def keep_what_we_can(people, slots, matters, before, nights=None):
             theirs.setdefault((person.name, slot.day, slot.shift), []).append((a, n))
 
         def short_nights(arcs):
-            """[(name, date of the close)] for each short night there is in a flow."""
+            """[(name, date of the close)] for each short night in a flow that isn't one to leave alone."""
             on = {(person.name, slot.day): slot.shift for person, slot, a, n in taking if taken(arcs, a, n)}
             return [(name, day) for (name, day), shift in on.items()
-                    if shift == nights.close and on.get((name, day + timedelta(days=1))) == nights.open]
+                    if shift == nights.close and on.get((name, day + timedelta(days=1))) == nights.open
+                    and (name, day) not in left_alone]
 
         def without(arcs, total, name, day, shift):
             """(a copy of a flow, what it costs) once they can't have that shift and it is the cheapest again."""
@@ -990,9 +1014,14 @@ def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout, given_out=None,
         if over > 0:
             print(textwrap.fill(f"{person.name} is on {len(person.slots)} shifts, {over} over max, "
                                 "counting what is under [fixed shifts].", 78), file=out)
+    left_alone = short_nights_given_out(given_out, nights)
     for person, day in short_nights_in(staff, nights):
-        why = ("No way round it was found, but there wasn't time to try them all."
-               if nights.cut_short else "No other way covers the week as well.")
+        if (person.name, day) in left_alone:
+            why = "That is how the rota was given out."
+        elif nights.cut_short:
+            why = "No way round it was found, but there wasn't time to try them all."
+        else:
+            why = "No other way covers the week as well."
         print(textwrap.fill(f"{person.name}: {short(day)} {nights.close} then "
                             f"{short(day + timedelta(days=1))} {nights.open}. {why}", 78), file=out)
 

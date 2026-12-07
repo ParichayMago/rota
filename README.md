@@ -147,9 +147,12 @@ says so under the table:
   take it. Fix them on both and they do both.
 - If last week's rota was given out, whoever closed its Sunday is kept off
   this Monday's open in the same way.
-- For a week that has already been given out, anyone it has opening after a
-  close is moved off one of the two, with as few other changes as possible,
-  and they are all listed under `CHANGES to the rota given out`.
+- A week that has already been given out stays as it is. Anyone it has
+  opening after a close keeps both shifts, and the line under the table
+  ends "That is how the rota was given out." Only later changes to that
+  week are kept from adding new ones. To be rid of one that is there, put
+  that person on a different shift on one of the two days, under
+  `[fixed shifts]`.
 - In a week with a great many of these to untangle it stops looking after a
   while, and the line under the table then ends "No way round it was found,
   but there wasn't time to try them all."
@@ -217,7 +220,8 @@ is affected:
   those people, run it with `--given-out` again, so the next change starts
   from the rota they now have.
 - Other people are moved only when a shift would otherwise be left uncovered
-  that needn't be, or someone would be opening the morning after a close.
+  that needn't be, or the change would have someone opening the morning
+  after a close who wasn't given both. Any the rota went out with stay.
   Where the gaps fall still follows the order in "When you're short". Above,
   nobody was free to take Lucy's Saturday open, so one of the two baristas on
   the quieter close covers it and the close goes short.
