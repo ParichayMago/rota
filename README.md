@@ -79,7 +79,8 @@ and a date works as a day, so a one-off is one more line:
 
 - Every shift gets the people it needs, each in a job they can do.
 - Nobody works when they're off, twice in one day, or more than their max
-  (unless you fix them on a shift that says otherwise).
+  (unless you fix them on a shift, or on two shifts of a day, that says
+  otherwise).
 - Nobody opens the morning after they closed, unless the week can't be
   covered as well any other way. Then the rota says who (see "Opening the
   day after closing").
@@ -102,6 +103,15 @@ Each gap says why nobody is on it and whose extra shift would cover it:
       Ask:  Seun or Ana-Maria to do it as an extra shift. Or Yusuf to do an
             extra shift elsewhere, which lets the week be rearranged to cover
             this one.
+
+When nobody's extra shift would cover a gap, `Ask` names anyone who is on
+another shift that day and could do this one too:
+
+      Ask:  Only Hannah, as well as their other shift that day: list both
+            shifts under [fixed shifts].
+
+That is the one thing the rota never does by itself (see "Putting someone on
+a particular shift").
 
 Where the gaps fall is decided in this order:
 
@@ -190,6 +200,16 @@ The details:
   so under the table: `Seun is on 6 shifts, 1 over max, ...`.
 - If they do more than one job, they get whichever covers the shift best. To
   choose it yourself, add it: `Marta: 2026-12-19 open floor`.
+- To have someone work two shifts in one day, list both:
+  `Hannah: 2026-12-19 open, 2026-12-19 close`. Listing only the close moves
+  her from the open to the close. Nobody is given two shifts in a day any
+  other way. Her cell in the rota shows both, the sheet for the wall has a
+  line for each, and `--given-out` remembers both.
+- A second shift is one more towards their max. If that takes them over and
+  someone else is free to take one of their other shifts, they hand it over;
+  otherwise they keep them all and the rota says they're over. And if it is
+  a close, their open the next morning goes to someone else when anyone can
+  take it.
 - It can be a day they're normally off in `[staff]`: listing it here is how
   you say they agreed to come in. A date they're away under `[time off]` is
   reported as a mistake.

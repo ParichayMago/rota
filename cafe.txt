@@ -54,10 +54,13 @@ Ana-Maria: floor kitchen, max 4, off mon
 # for them, they keep their others and the rota says they're over.
 # It can be on a day they're normally off, but not on a date they're away
 # under [time off]. Add the job if they do more than one and it matters which.
+# To have someone work two shifts in one day, list both of them. Nobody is
+# ever given two in a day otherwise.
 # Old dates can stay; they're ignored.
 # For example:
 #   Seun: 2026-12-14 close
 #   Marta: 2026-12-19 open floor, 2026-12-20 open
+#   Hannah: 2026-12-19 open, 2026-12-19 close
 
 [if short]
 # What goes short first when there aren't enough people for the week, top

@@ -11,6 +11,7 @@
 The rules:
   * every shift gets the people it needs, each doing a job they can do
   * nobody works when they are off, twice in one day, or more than their max
+    (except where [fixed shifts] puts them, which may be on two shifts of a day)
   * nobody opens the morning after they closed, unless the week can't be
     covered as well any other way
   * anyone listed under [fixed shifts] is on that shift, and it changes as
@@ -80,8 +81,9 @@ class Person:
     # The most slots they may hold while the rota is being worked out. It is
     # their max, except for moments when make_rota is trying something.
     limit: int = 0
-    # {date: (shift, job or None for any of theirs)} they have been put on by
-    # hand, whatever their days off and max say.
+    # {date: {shift: job, or None for any of theirs}} they have been put on by
+    # hand, whatever their days off and max say. Only this can put someone
+    # on more than one shift in a day.
     fixed: dict = field(default_factory=dict)
 
 
@@ -126,7 +128,7 @@ def read_cafe_file(path, week):
     jobs_named = set()  # every job [needs] mentions, whatever the week
     listed_on = {}  # staff name -> line number
     away = {}  # (staff name, date, shift) -> line number of their [time off]
-    fixed_on = {}  # (staff name, date) -> line number of their fixed shift
+    fixed_on = {}  # (staff name, date, shift) -> line number of their fixed shift
 
     def for_each_line(section, handle):
         for number, key, rest in lines[section]:
@@ -210,9 +212,8 @@ def read_cafe_file(path, week):
         name, when = person.name, f"{short(day)} {shift}"
         if (name, day, shift) in away:
             raise Problem(f"{name} is away on {when} (line {away[name, day, shift]})")
-        if day in person.fixed:
-            raise Problem(f"{name} already has a fixed shift on {short(day)} "
-                          f"(line {fixed_on[name, day]})")
+        if shift in person.fixed.get(day, {}):
+            raise Problem(f"{name} is already fixed on {when} (line {fixed_on[name, day, shift]})")
         wanted = {role: count for role, count in needs.get((day, shift), {}).items() if count}
         asks_for = ", ".join(f"{count} {role}" if role else str(count)
                              for role, count in wanted.items())
@@ -222,15 +223,15 @@ def read_cafe_file(path, week):
         if not room_for([could_do], wanted):
             raise Problem(f"{when} needs {asks_for}, "
                           + (f"so no {job}" if job else f"none of which {name} does"))
-        others = [other for other in staff.values() if other.fixed.get(day, [None])[0] == shift]
-        if not room_for([[other.fixed[day][1]] if other.fixed[day][1] else other.roles
+        others = [other for other in staff.values() if shift in other.fixed.get(day, {})]
+        if not room_for([[other.fixed[day][shift]] if other.fixed[day][shift] else other.roles
                          for other in others] + [could_do], wanted):
             together = " and ".join(other.name for other in others)
             raise Problem(f"{when} needs {asks_for}, which leaves no place for {name} "
                           f"as well as {together}, who {'is' if len(others) == 1 else 'are'} "
                           "fixed on it too")
-        person.fixed[day] = (shift, job)
-        fixed_on[name, day] = number
+        person.fixed.setdefault(day, {})[shift] = job
+        fixed_on[name, day, shift] = number
 
     def if_short_line(number, key, rest):
         example = " ".join(["mon-fri", next(iter(shifts)), *sorted(jobs_named)[:1]])
@@ -416,7 +417,7 @@ def move_into_folder(cafe_file):
 
 
 def read_given_out(path, week):
-    """Return {name: {date: (shift, job or None)}}, or None if this week's rota hasn't been given out."""
+    """Return {name: {date: {shift: job or None}}}, or None if this week's rota hasn't been given out."""
     try:
         file = open(path, encoding="utf-8")
     except FileNotFoundError:
@@ -440,20 +441,20 @@ def read_given_out(path, week):
                     raise Problem(f"{path}, line {number}: expected 'name: date shift job, ...', "
                                   f"like 'Ann: {week[0]} open floor'")
                 if day in week:
-                    days[day] = (words[1], words[2] if len(words) == 3 else None)
+                    days.setdefault(day, {})[words[1]] = words[2] if len(words) == 3 else None
     return given_out
 
 
-def write_given_out(path, week, staff):
+def write_given_out(path, week, shifts, staff):
     lines = [f"# The rota given out for {dates_of(week)}.",
              "# While this file is here, that week's rota is this one, changed as little",
              "# as the cafe file needs. To work the week out from nothing, delete it.",
              "# If what people were told differs from this, edit it to match."]
     for person in staff.values():
-        shifts = ", ".join(" ".join(filter(None, [str(slot.day), slot.shift, slot.role]))
-                           for slot in sorted(person.slots))
-        if shifts:
-            lines.append(f"{person.name}: {shifts}")
+        theirs = ", ".join(" ".join(filter(None, [str(slot.day), slot.shift, slot.role]))
+                           for day in week for slot in slots_on(day, person, shifts))
+        if theirs:
+            lines.append(f"{person.name}: {theirs}")
     try:
         Path(path).parent.mkdir(exist_ok=True)
         Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -462,12 +463,16 @@ def write_given_out(path, week, staff):
 
 
 def changes_since(given_out, week, staff):
-    """[(name, date, what they had, what they have now)] for each day that differs; None means off."""
+    """[(name, date, what they had, what they have now)] for each day that differs.
+
+    What they had or have is {shift: job}, which is empty for a day off.
+    """
     changes = []
+    now = had_by(staff.values())
     for name in list(staff) + [name for name in given_out if name not in staff]:
-        had = given_out.get(name, {})
-        has = {slot.day: (slot.shift, slot.role) for slot in staff[name].slots} if name in staff else {}
-        changes += [(name, day, had.get(day), has.get(day)) for day in week if had.get(day) != has.get(day)]
+        had, has = given_out.get(name, {}), now.get(name, {})
+        changes += [(name, day, had.get(day, {}), has.get(day, {}))
+                    for day in week if had.get(day, {}) != has.get(day, {})]
     return changes
 
 
@@ -481,7 +486,7 @@ def make_rota(needs, staff, shuffle, short_first=(), given_out=None, nights=None
     should go if there have to be some: see how_much_each_matters.
 
     `given_out` is the rota people already have for this week, if there is
-    one, as {name: {date: (shift, job)}}. Then the rota is that one, changed
+    one, as {name: {date: {shift: job}}}. Then the rota is that one, changed
     as little as possible to fit the needs and staff as they are now.
     Otherwise it is worked out from nothing, and any fixed shifts are put
     into it, again changing as little as possible. See keep_what_we_can.
@@ -532,15 +537,18 @@ def short_nights_of(shifts, week, given_out_before=None):
         return None
     first, *_, last = shifts
     sunday = week[0] - timedelta(days=1)
-    already = {name for name, days in (given_out_before or {}).items()
-               if days.get(sunday, ("",))[0] == last}
+    already = {name for name, days in (given_out_before or {}).items() if last in days.get(sunday, {})}
     return ShortNights(last, first, week[0], already)
 
 
 def had_by(people):
-    """A rota as {name: {date: (shift, job)}}."""
-    return {person.name: {slot.day: (slot.shift, slot.role) for slot in person.slots}
-            for person in people}
+    """A rota as {name: {date: {shift: job}}}."""
+    rota = {}
+    for person in people:
+        days = rota[person.name] = {}
+        for slot in person.slots:
+            days.setdefault(slot.day, {})[slot.shift] = slot.role
+    return rota
 
 
 def short_night(person, slot, nights, without=None):
@@ -567,10 +575,10 @@ def short_nights_given_out(given_out, nights):
         return set()
     found = set()
     for name, days in given_out.items():
-        for day, (shift, _) in days.items():
+        for day, on in days.items():
             eve = day - timedelta(days=1)
-            if shift == nights.open and (days.get(eve, ("",))[0] == nights.close
-                                         or (day == nights.monday and name in nights.already)):
+            if nights.open in on and (nights.close in days.get(eve, {})
+                                      or (day == nights.monday and name in nights.already)):
                 found.add((name, eve))
     return found
 
@@ -588,14 +596,15 @@ def can_work(person, slot):
     if slot.role is not None and slot.role not in person.roles:
         return False
     if slot.day in person.fixed:  # that day they can only be where they were put
-        shift, job = person.fixed[slot.day]
-        return slot.shift == shift and (job is None or slot.role in (None, job))
+        on = person.fixed[slot.day]
+        return slot.shift in on and (on[slot.shift] is None or slot.role in (None, on[slot.shift]))
     return (slot.day, slot.shift) not in person.off
 
 
 def short_in(given_out, slots):
     """The slots nobody was on in the rota given out."""
-    on = Counter((day, shift, role) for days in given_out.values() for day, (shift, role) in days.items())
+    on = Counter((day, shift, role) for days in given_out.values()
+                 for day, shifts in days.items() for shift, role in shifts.items())
     return {slot for slot in slots if slot.number >= on[slot.day, slot.shift, slot.role]}
 
 
@@ -664,7 +673,8 @@ def in_the_way(person, slot):
 
     A fixed shift is only given up for another place on that same shift.
     """
-    return ([held for held in person.slots if held.day == slot.day]
+    return ([held for held in person.slots if held.day == slot.day
+             and (held.shift == slot.shift or slot.day not in person.fixed)]
             or [held for held in person.slots if held.day not in person.fixed])
 
 
@@ -768,7 +778,7 @@ def extra_shift_would_cover(gap, people, can_do):
 def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=()):
     """Give everyone their .slots, changing the rota `before` as little as possible.
 
-    `before` is {name: {date: (shift, job)}}: the rota given out, or else
+    `before` is {name: {date: {shift: job}}}: the rota given out, or else
     the one worked out as if nothing were fixed. The new rota is, in this
     order:
 
@@ -788,7 +798,8 @@ def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=())
       5. of all the rotas like that, the one where the fewest days change
          for anybody: a day counts as changed if they work a different
          shift or job on it, or work it instead of being off, or the other
-         way round
+         way round. On a day someone is fixed on two shifts, each of the
+         two counts
       6. if that still leaves a choice, with people's numbers of shifts as
          near as possible to what they were, so that someone who loses a
          shift is the one to pick up a shift that comes free
@@ -797,7 +808,8 @@ def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=())
 
     Leaving short nights aside, this is a cheapest-flow problem. A unit
     flows from START through a person, one of their days and a slot to END
-    when that person takes that slot. Each thing in the list is worth more
+    when that person takes that slot. (A day they are fixed on is a day for
+    each shift they are fixed on, which is how they come to work two.) Each thing in the list is worth more
     than everything below it put together: a fixed shift, then covering a
     slot (more the more the slot matters), then a shift over someone's max,
     then a changed day, then a shift more or fewer than someone had. The
@@ -845,32 +857,36 @@ def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=())
     taking = []  # (person, slot, where the arc is that is used up if they take it)
     for person in people:
         had = before.get(person.name, {})
+        had_count = sum(len(on) for on in had.values())
         most = person.max_shifts
         if person.fixed:  # they may keep what they had on their other days as well
-            most = max(most, len(person.fixed) + sum(day not in person.fixed for day in had))
+            most = max(most, sum(len(on) for on in person.fixed.values())
+                       + sum(day not in person.fixed for day in had))
         me = node()
         for n in range(most):  # their 1st shift, their 2nd, ...
-            arc(START, me, (shift_more_or_fewer if n >= len(had) else -shift_more_or_fewer)
-                + (over_max if n >= max(person.max_shifts, len(had)) else 0))
+            arc(START, me, (shift_more_or_fewer if n >= had_count else -shift_more_or_fewer)
+                + (over_max if n >= max(person.max_shifts, had_count) else 0))
         days = {}
         for slot in slots:
             if not can_work(person, slot):
                 continue
-            if slot.day not in days:
-                days[slot.day] = node()
-                arc(me, days[slot.day], 0)
-            if had.get(slot.day) == (slot.shift, slot.role):
+            day = (slot.day, slot.shift) if slot.day in person.fixed else slot.day
+            if day not in days:
+                days[day] = node()
+                arc(me, days[day], 0)
+            had_that_day = had.get(slot.day, {})
+            if slot.shift in had_that_day and had_that_day[slot.shift] == slot.role:
                 cost = -changed_day
             else:
-                cost = 0 if slot.day in had else changed_day
+                cost = 0 if had_that_day else changed_day
             if slot.day in person.fixed:
                 cost -= fixed_worth
             if (nights and (slot.day, slot.shift) == (nights.monday, nights.open)
                     and person.name in nights.already
                     and (person.name, slot.day - timedelta(days=1)) not in left_alone):
                 cost += a_short_night  # they closed the night before the week starts
-            arc(days[slot.day], slot_nodes[slot], cost)
-            taking.append((person, slot, days[slot.day], len(arcs[days[slot.day]]) - 1))
+            arc(days[day], slot_nodes[slot], cost)
+            taking.append((person, slot, days[day], len(arcs[days[day]]) - 1))
 
     def cheapest_way(arcs, start, end):
         """(what sending a unit from start to end costs, the arcs to send it along), cheapest there is."""
@@ -918,9 +934,10 @@ def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=())
 
         def short_nights(arcs):
             """[(name, date of the close)] for each short night in a flow that isn't one to leave alone."""
-            on = {(person.name, slot.day): slot.shift for person, slot, a, n in taking if taken(arcs, a, n)}
-            return [(name, day) for (name, day), shift in on.items()
-                    if shift == nights.close and on.get((name, day + timedelta(days=1))) == nights.open
+            on = {(person.name, slot.day, slot.shift): True
+                  for person, slot, a, n in taking if taken(arcs, a, n)}
+            return [(name, day) for name, day, shift in on
+                    if shift == nights.close and (name, day + timedelta(days=1), nights.open) in on
                     and (name, day) not in left_alone]
 
         def without(arcs, total, name, day, shift):
@@ -973,8 +990,10 @@ def taken(arcs, a, n):
 
 # ---------------------------------------------------------------- printing
 
-def slot_on(day, person):
-    return next((slot for slot in person.slots if slot.day == day), None)
+def slots_on(day, person, shifts):
+    """Their slots that day, in the order the shifts come: more than one only if they were fixed on them."""
+    order = list(shifts)
+    return sorted((slot for slot in person.slots if slot.day == day), key=lambda slot: order.index(slot.shift))
 
 
 def gaps_by_job(gaps, shifts):
@@ -1018,8 +1037,8 @@ def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout, given_out=None,
     for person in staff.values():
         cells = [[person.name]]
         for day in week:
-            slot = slot_on(day, person)
-            cells.append([slot.shift] + ([slot.role] if slot.role else []) if slot else ["-"])
+            cells.append([line for slot in slots_on(day, person, shifts)
+                          for line in [slot.shift] + ([slot.role] if slot.role else [])] or ["-"])
         cells.append([str(len(person.slots))])
         rows.append(cells)
 
@@ -1075,8 +1094,9 @@ def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout, given_out=None,
         print_line(row)
 
     if given_out is not None:
-        def said(cell):
-            return " ".join(filter(None, cell)) if cell else "off"
+        def said(on):
+            in_order = sorted(on, key=lambda shift: list(shifts).index(shift) if shift in shifts else 0)
+            return " + ".join(" ".join(filter(None, [shift, on[shift]])) for shift in in_order) or "off"
 
         changes = [("  " + name, short(day), said(had), "->", said(has))
                    for name, day, had, has in changes_since(given_out, week, staff)]
@@ -1127,6 +1147,10 @@ def explain_gap(gap, helpers, staff):
     # Anyone left is free that day, so it can only be their max keeping them off it.
     at_max = [person for person in able if person not in off and person not in working]
     elsewhere = [person for person in staff.values() if person in helpers and person not in at_max]
+    # Those on another shift that day, who could be fixed on this one as
+    # well. Only said when nobody's one extra shift would cover the gap.
+    as_well = [person for person in working if (gap.day, gap.shift) not in person.off
+               and all(held.shift != gap.shift for held in person.slots if held.day == gap.day)]
 
     def names(people, last):
         *rest, final = [person.name for person in people]
@@ -1151,6 +1175,9 @@ def explain_gap(gap, helpers, staff):
     if elsewhere:
         ask.append(f"{'Or ' if at_max else ''}{names(elsewhere, 'or')} to do an extra shift "
                    "elsewhere, which lets the week be rearranged to cover this one.")
+    if not ask and as_well:
+        ask.append(f"Only {names(as_well, 'or')}, as well as their other shift that day: "
+                   "list both shifts under [fixed shifts].")
     if not ask:
         ask.append("Nobody. One extra shift from anyone would not cover it.")
     return " ".join(why), " ".join(ask)
@@ -1215,6 +1242,11 @@ SHEET = string.Template("""<!DOCTYPE html>
   .grid tbody th { padding-left: 2mm; text-align: left; font-size: ${name_size}mm; }
   .shift { font-size: ${shift_size}mm; line-height: 1.05; font-weight: bold; }
   .job { font-size: ${job_size}mm; line-height: 1.15; }
+  /* Someone on more than one shift in a day: a line for each, one above the other. */
+  td.parts { padding: 0; }
+  .part { height: ${part_height}mm; line-height: ${part_height}mm; font-size: ${part_size}mm;
+          overflow: hidden; }
+  .part + .part { border-top: 0.25mm solid #777; }
 $shades
   /* The second page: a heavy line above each day, light lines between its shifts. */
   .by-day { page-break-before: always; break-before: page; }
@@ -1282,8 +1314,15 @@ def sheet_sizes(staff, shifts, gap_lines):
     job_size = min(job_size, day_width / (LETTER * longest_job))
     key_letters = sum(len(shift) + len(hours) + 6 for shift, hours in shifts.items())
     key_size = min(4.5, (PAGE_WIDTH - TITLE_WIDTH) / (LETTER * key_letters))
+    # Someone on several shifts in a day has a line for each in that cell,
+    # the shift and the job side by side, with a hairline between the lines.
+    most = max([2] + [count for person in staff.values()
+                      for count in Counter(slot.day for slot in person.slots).values()])
+    part_height = (row_height * 0.9 - (most - 1) * 0.25) / most
+    part_size = min(part_height * 0.75, day_width / (LETTER * (longest_shift + 1 + longest_job)))
     return {"row_height": row_height, "name_width": name_width, "name_size": name_size,
-            "shift_size": shift_size, "job_size": job_size, "key_size": key_size}
+            "shift_size": shift_size, "job_size": job_size, "key_size": key_size,
+            "part_height": part_height, "part_size": part_size}
 
 
 def day_sizes(jobs, day_rows, shifts):
@@ -1307,8 +1346,13 @@ def sheet_html(week, shifts, needs, staff, gaps):
     for person in staff.values():
         cells = []
         for day in week:
-            slot = slot_on(day, person)
-            if slot:
+            slots = slots_on(day, person, shifts)
+            if len(slots) > 1:
+                parts = "".join(f'<div class="part {shade[slot.shift]}"><b>{text(slot.shift)}</b>'
+                                f'{" " + text(slot.role) if slot.role else ""}</div>' for slot in slots)
+                cells.append(f'<td class="parts">{parts}</td>')
+            elif slots:
+                slot, = slots
                 job = f'<div class="job">{text(slot.role)}</div>' if slot.role else ""
                 cells.append(f'<td class="{shade[slot.shift]}">'
                              f'<div class="shift">{text(slot.shift)}</div>{job}</td>')
@@ -1383,7 +1427,7 @@ def main():
     print_rota(week, shifts, needs, staff, gaps, given_out=given_out, nights=nights)
     if args.given_out:
         try:
-            write_given_out(kept_in, week, staff)
+            write_given_out(kept_in, week, shifts, staff)
         except Problem as problem:
             sys.exit(f"rota: {problem}")
         print(f"\nRemembered as given out, in {GIVEN_OUT_FOLDER}/{kept_in.name}", file=sys.stderr)
