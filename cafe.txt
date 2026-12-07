@@ -44,6 +44,18 @@ Ana-Maria: floor kitchen, max 4, off mon
 #   Priya: 2026-12-10 to 2026-12-14
 #   Dario: 2026-12-12, 2026-12-19 close
 
+[fixed shifts]
+# name: a shift you've decided they're doing (the date, then the shift).
+# It is put into the rota you'd get without the line, and nobody else is
+# moved who doesn't have to be. Leave their max alone: if it's an extra shift
+# for them, they keep their others and the rota says they're over.
+# It can be on a day they're normally off, but not on a date they're away
+# under [time off]. Add the job if they do more than one and it matters which.
+# Old dates can stay; they're ignored.
+# For example:
+#   Seun: 2026-12-14 close
+#   Marta: 2026-12-19 open floor, 2026-12-20 open
+
 [if short]
 # What goes short first when there aren't enough people for the week, top
 # line first. Write days, then a shift, then a job, with no colon; any of the

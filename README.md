@@ -54,7 +54,7 @@ The sizes and shades are at the top of "the sheet for the wall" in `rota.py`.
 
 ## cafe.txt
 
-Five sections; `cafe.txt` has comments explaining each.
+Six sections; `cafe.txt` has comments explaining each.
 
 | Section | Each line | Example |
 | --- | --- | --- |
@@ -62,6 +62,7 @@ Five sections; `cafe.txt` has comments explaining each.
 | `[needs]` | days shift: how many of each job | `sat-sun open: 2 barista, 1 kitchen, 2 floor` |
 | `[staff]` | name: jobs, max shifts a week, regular days off | `Niamh: barista floor, max 3, off mon-fri open` |
 | `[time off]` | name: dates away | `Priya: 2026-12-10 to 2026-12-14` |
+| `[fixed shifts]` | name: a date and the shift they're doing | `Seun: 2026-12-14 close` |
 | `[if short]` | days, shift and job that go short first | `mon-fri close floor` |
 
 In `[needs]`, a later line replaces an earlier one for the same day and shift,
@@ -73,7 +74,10 @@ and a date works as a day, so a one-off is one more line:
 ## What it guarantees
 
 - Every shift gets the people it needs, each in a job they can do.
-- Nobody works when they're off, twice in one day, or more than their max.
+- Nobody works when they're off, twice in one day, or more than their max
+  (unless you fix them on a shift that says otherwise).
+- Anyone you list under `[fixed shifts]` is on that shift, and it changes as
+  little as possible of the rota you'd have had without that line.
 - Shifts are shared so everyone works as near as possible to the same
   fraction of their max. When that leaves someone a shift up or down, who it
   is changes from week to week.
@@ -107,9 +111,56 @@ Where the gaps fall is decided in this order:
 A shift is only left short when that actually lets a more important one be
 covered. Which of several equally good shifts goes short changes week to week.
 
-Once someone agrees, add 1 to their max in the file and run again. Each extra
-shift covers one gap. The rota is worked out afresh, so their extra shift may
-land on a different day from the gap.
+Each extra shift covers one gap. Once someone agrees to one, there are two
+ways to put it in:
+
+- If it's the gap itself they'll do, list it under `[fixed shifts]` (next
+  section) and leave their max alone. They are put on it and nobody else is
+  moved, so a rota you've already shown people stays as it was.
+- If they'll do an extra shift anywhere, add 1 to their max and run again.
+  The whole week is worked out afresh: their extra shift may land on any day,
+  and other people's shifts move too.
+
+## Putting someone on a particular shift
+
+Under `[fixed shifts]`, write the person, the date and the shift:
+
+    [fixed shifts]
+    Seun: 2026-12-14 close
+
+The rota is first worked out as if that line weren't there, exactly as it
+would have printed without it. Then the fixed shift is put in, changing as
+few people's days as it can:
+
+- If they were free that day and nobody was on the shift, they are added and
+  nothing else changes.
+- If someone else had the shift, that person comes off it, and takes over a
+  shift the fixed person gives up if there is one they can do.
+- Other people are moved only when a shift would otherwise be left uncovered
+  that needn't be. Where the gaps fall still follows the order in "When
+  you're short".
+- Shifts are not shared out again afterwards, so the week may be slightly
+  less even than it was.
+
+For it to be the rota you showed people plus this one change, the rest of the
+file has to be as it was when you printed that one: a change to someone's max
+or days off works the week out afresh.
+
+The details:
+
+- A fixed shift never takes anyone else over their max. The person themself
+  goes over only when it's an extra: they were already on their max, and
+  taking another of their shifts away would leave it uncovered. The rota says
+  so under the table: `Seun is on 6 shifts, 1 over max, ...`.
+- If they do more than one job, they get whichever covers the shift best. To
+  choose it yourself, add it: `Marta: 2026-12-19 open floor`.
+- It can be a day they're normally off in `[staff]`: listing it here is how
+  you say they agreed to come in. A date they're away under `[time off]` is
+  reported as a mistake.
+- It needs the date, not `mon`, so it applies to that week only. Old dates
+  can stay in the file.
+- The shift has to need them. To have someone there on top of the usual
+  number, raise that date's line in `[needs]` first.
 
 Mistakes in the file are reported with the line number. That includes a
 misspelt job: one on a staff line that nothing in `[needs]` asks for.

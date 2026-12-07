@@ -38,11 +38,18 @@ def check_rules(test, needs, staff, gaps):
     """Every rule the rota promises, checked from scratch."""
     filled = {}
     for person in staff.values():
-        test.assertLessEqual(len(person.slots), person.max_shifts, person.name)
+        if not person.fixed:  # a fixed shift can be an extra one
+            test.assertLessEqual(len(person.slots), person.max_shifts, person.name)
         days = [slot.day for slot in person.slots]
         test.assertEqual(len(days), len(set(days)), f"{person.name} works twice in a day")
+        test.assertLessEqual(set(person.fixed), set(days), f"{person.name} is not on a fixed shift")
         for slot in person.slots:
-            test.assertNotIn((slot.day, slot.shift), person.off, person.name)
+            if slot.day in person.fixed:
+                shift, job = person.fixed[slot.day]
+                test.assertEqual(slot.shift, shift, person.name)
+                test.assertIn(slot.role, (None, job or slot.role), person.name)
+            else:
+                test.assertNotIn((slot.day, slot.shift), person.off, person.name)
             if slot.role:
                 test.assertIn(slot.role, person.roles, person.name)
             test.assertNotIn(slot, filled, "slot given to two people")
@@ -50,6 +57,15 @@ def check_rules(test, needs, staff, gaps):
     wanted = sum(count for need in needs.values() for count in need.values())
     test.assertEqual(len(filled) + len(gaps), wanted)
     test.assertFalse(set(filled) & set(gaps))
+
+
+def days_changed(before, after):
+    """The (name, day) pairs where someone's shift or job differs between two rotas of the same staff."""
+    def cells(staff):
+        return {(person.name, slot.day): (slot.shift, slot.role)
+                for person in staff.values() for slot in person.slots}
+    was, now = cells(before), cells(after)
+    return {cell for cell in set(was) | set(now) if was.get(cell) != now.get(cell)}
 
 
 def most_coverable(needs, staff):
@@ -200,6 +216,69 @@ class ReadingTheFile(unittest.TestCase):
                     read(text)
                 self.assertIn(expected, str(caught.exception))
 
+    def test_fixed_shifts_are_a_date_a_shift_and_perhaps_a_job(self):
+        text = """
+            [shifts]
+            open: 7-12
+            close: 12-5
+            [needs]
+            mon-sun open: 1 barista, 1 floor
+            mon-sun close: 1 floor
+            [staff]
+            Ann: barista floor
+            Bo: floor, max 2, off mon-fri
+            [time off]
+            Ann: 2026-12-10 open
+            [fixed shifts]
+            Ann: 2026-12-07 open Floor, 2026-12-10 close
+            Bo: 2026-12-08 to 2026-12-09 close, 2026-12-21 open   # one is in another week
+        """
+        _, _, staff = read(text)
+        self.assertEqual(staff["Ann"].fixed, {MON: ("open", "floor"), THU: ("close", None)})
+        self.assertEqual(staff["Bo"].fixed, {TUE: ("close", None), WED: ("close", None)})
+        self.assertEqual(staff["Bo"].off, {(day, shift) for day in WEEK[:5] for shift in ("open", "close")})
+        _, _, staff = read(text, rota.week_containing(date(2026, 12, 21)))
+        self.assertEqual(staff["Ann"].fixed, {})
+        self.assertEqual(staff["Bo"].fixed, {date(2026, 12, 21): ("open", None)})
+
+    def test_fixed_shifts_that_cannot_be_are_reported_with_the_line_number(self):
+        good = ("[shifts]\nopen: 9-5\nclose: 5-9\n[needs]\nmon-tue open: 1 floor, 1 barista\n"
+                "mon close: 1 barista\n[staff]\nAnn: floor barista\nBo: floor, max 1\n"
+                "Cy: barista floor\n[time off]\nBo: 2026-12-08 close\n[fixed shifts]\n")
+        for fine in ("", "Ann: 2026-12-07 open\nCy: 2026-12-07 open\n",
+                     "Ann: 2026-12-07 open floor\nCy: 2026-12-07 open\nBo: 2026-12-08 open\n",
+                     "Bo: 2026-12-07 open, 2026-12-08 open\n"):  # more than Bo's max
+            read(good + fine)
+        mistakes = {
+            "Dee: 2026-12-07 open\n": "line 14: nobody called 'Dee'",
+            "Ann: 2026-12-07\n": "line 14: expected a date, a shift and perhaps a job, "
+                                 "like '2026-12-07 open', not '2026-12-07'",
+            "Ann: 2026-12-07 open floor today\n": "line 14: expected a date, a shift and perhaps a job",
+            "Ann: open\n": "line 14: say which date, like '2026-12-07 open'",
+            "Ann: mon open\n": "line 14: 'mon' is not a date. A fixed shift is a one-off, so give "
+                               "its date, like '2026-12-07 open'",
+            "Bo: 2026-12-07 open barista\n": "line 14: Bo doesn't do 'barista'",
+            "Bo: 2026-12-08 close\n": "line 14: Bo is away on Tue 8 close (line 12)",
+            "Ann: 2026-12-07 open, 2026-12-07 close\n":
+                "line 14: Ann already has a fixed shift on Mon 7 (line 14)",
+            "Ann: 2026-12-07 open\nAnn: 2026-12-07 open floor\n":
+                "line 15: Ann already has a fixed shift on Mon 7 (line 14)",
+            "Ann: 2026-12-09 open\n": "line 14: nobody is needed on Wed 9 open",
+            "Bo: 2026-12-07 close\n": "line 14: Mon 7 close needs 1 barista, none of which Bo does",
+            "Ann: 2026-12-07 close floor\n": "line 14: Mon 7 close needs 1 barista, so no floor",
+            "Ann: 2026-12-07 open floor\nBo: 2026-12-07 open\n":
+                "line 15: Mon 7 open needs 1 floor, 1 barista, which leaves no place for Bo "
+                "as well as Ann, who is fixed on it too",
+            "Ann: 2026-12-07 open\nCy: 2026-12-07 open\nBo: 2026-12-07 open\n":
+                "line 16: Mon 7 open needs 1 floor, 1 barista, which leaves no place for Bo "
+                "as well as Ann and Cy, who are fixed on it too",
+        }
+        for text, expected in mistakes.items():
+            with self.subTest(expected):
+                with self.assertRaises(rota.Problem) as caught:
+                    read(good + text)
+                self.assertIn(expected, str(caught.exception))
+
     def test_a_job_counts_as_asked_for_whichever_week_or_number_asks_for_it(self):
         _, _, staff = read("""
             [shifts]
@@ -331,7 +410,8 @@ class WorkingOutTheRota(unittest.TestCase):
                           "working that day. Cy is off. Ask:", printed)
             self.assertIn("Ask: Bo or Di to do it as an extra shift. Or Cy to do an extra shift "
                           "elsewhere", printed)
-            self.assertIn("add 1 to that person's max", printed)
+            self.assertIn("list it under [fixed shifts]", printed)
+            self.assertIn("Otherwise add 1 to their max", printed)
 
     def test_says_so_when_no_extra_shift_would_help(self):
         shifts, needs, staff = read("""
@@ -724,6 +804,333 @@ BY_DAY_CAFE = """
 """
 
 
+class FixedShifts(unittest.TestCase):
+    # Three people short every week: enough for the opens and none of the closes.
+    CAFE = """
+        [shifts]
+        open: 7-12
+        close: 12-5
+        [needs]
+        mon-wed open: 1 floor
+        mon-wed close: 1 floor
+        [staff]
+        Ann: floor, max 1
+        Bo: floor, max 2
+        [if short]
+        close
+    """
+
+    def rotas(self, text, fixed, seeds=30):
+        """For each seed: the staff as rota'd without the fixed shifts, then with them, and the gaps then."""
+        for seed in range(seeds):
+            _, needs, before, short_first = read_all(text)
+            rota.make_rota(needs, before, random.Random(seed), short_first)
+            _, needs, staff, short_first = read_all(text + "\n[fixed shifts]\n" + fixed)
+            gaps = rota.make_rota(needs, staff, random.Random(seed), short_first)
+            check_rules(self, needs, staff, gaps)
+            yield before, staff, gaps
+
+    def on(self, staff, name, day):
+        return [(slot.shift, slot.role) for slot in staff[name].slots if slot.day == day]
+
+    def printed(self, staff, gaps):
+        shifts, needs, _ = read(self.CAFE)
+        out = io.StringIO()
+        rota.print_rota(WEEK, shifts, needs, staff, gaps, out)
+        return out.getvalue()
+
+    def test_an_agreed_extra_shift_changes_nobody_else(self):
+        extra = moved = 0
+        for before, staff, gaps in self.rotas(self.CAFE, "Bo: 2026-12-07 close\n"):
+            self.assertEqual(self.on(staff, "Bo", MON), [("close", "floor")])
+            self.assertEqual(days_changed(before, staff), {("Bo", MON)})
+            if self.on(before, "Bo", MON):
+                # Bo was on the Monday open, which now has nobody: Ann is not
+                # moved onto it, because another open would only go short instead.
+                moved += 1
+                self.assertEqual((len(staff["Bo"].slots), len(gaps)), (2, 3))
+                self.assertNotIn("over max", self.printed(staff, gaps))
+            else:
+                # Bo was free on Monday, so this is a shift more than Bo's max.
+                extra += 1
+                self.assertEqual((len(staff["Bo"].slots), len(gaps)), (3, 2))
+                self.assertTrue(all(gap.shift == "close" for gap in gaps))
+                self.assertIn("Bo is on 3 shifts, 1 over max, counting what is under [fixed shifts].",
+                              self.printed(staff, gaps))
+        self.assertGreater(min(extra, moved), 3)
+
+    def test_raising_the_max_instead_moves_other_people(self):
+        # What a fixed shift is for: the same extra shift asked for through
+        # Bo's max lands anywhere, and takes others with it.
+        raised = self.CAFE.replace("Bo: floor, max 2", "Bo: floor, max 3")
+        others_moved = 0
+        for seed in range(30):
+            _, needs, before, short_first = read_all(self.CAFE)
+            rota.make_rota(needs, before, random.Random(seed), short_first)
+            _, needs, after, short_first = read_all(raised)
+            rota.make_rota(needs, after, random.Random(seed), short_first)
+            others_moved += any(name == "Ann" for name, _ in days_changed(before, after))
+        self.assertGreater(others_moved, 3)
+
+    def test_a_fixed_shift_is_only_over_the_max_when_the_week_would_be_worse_covered(self):
+        text = """
+            [shifts]
+            open: 7-12
+            [needs]
+            mon-tue open: 1
+            [staff]
+            Ann: , max 1
+            Bo: , max 1
+        """
+        # Ann and Bo have a day each. Fixing Ann on Tuesday swaps them if it was Bo's.
+        swapped = 0
+        for before, staff, gaps in self.rotas(text, "Ann: 2026-12-08 open\n"):
+            self.assertEqual(gaps, {})
+            self.assertEqual((self.on(staff, "Ann", MON), self.on(staff, "Ann", TUE)), ([], [("open", None)]))
+            self.assertEqual(self.on(staff, "Bo", MON), [("open", None)])
+            swapped += bool(days_changed(before, staff))
+        self.assertGreater(swapped, 3)
+        # Bo can't do Mondays, so Ann keeps hers as well rather than leave it uncovered.
+        for before, staff, gaps in self.rotas(text.replace("Bo: , max 1", "Bo: , max 1, off mon"),
+                                              "Ann: 2026-12-08 open\n"):
+            self.assertEqual(gaps, {})
+            self.assertEqual([len(person.slots) for person in staff.values()], [2, 0])
+            self.assertEqual(days_changed(before, staff), {("Ann", TUE), ("Bo", TUE)})
+        # Every shift Ann has is fixed, however many that is.
+        for _, staff, gaps in self.rotas(text, "Ann: 2026-12-07 to 2026-12-08 open\n"):
+            self.assertEqual([len(person.slots) for person in staff.values()], [2, 0])
+
+    def test_a_fixed_shift_can_be_on_a_regular_day_off(self):
+        text = self.CAFE.replace("Bo: floor, max 2", "Bo: floor, max 2, off mon-tue")
+        for before, staff, gaps in self.rotas(text, "Bo: 2026-12-08 open\n"):
+            self.assertEqual(self.on(before, "Bo", TUE), [])
+            self.assertEqual(self.on(staff, "Bo", TUE), [("open", "floor")])
+            self.assertEqual(self.on(staff, "Bo", MON), [])
+            self.assertEqual(sorted(gap.shift for gap in gaps), ["close"] * 3)
+            # If Tuesday was Ann's, she moves to Monday, which had nobody.
+            was_anns = bool(self.on(before, "Ann", TUE))
+            self.assertEqual(days_changed(before, staff),
+                             {("Bo", TUE), ("Ann", TUE), ("Ann", MON)} if was_anns else {("Bo", TUE)})
+            # Bo is not called off on a day Bo is working.
+            gap = next(gap for gap in gaps if gap.day == TUE)
+            self.assertNotIn("off", rota.explain_gap(gap, gaps[gap], staff)[0])
+
+    def test_the_job_is_whichever_covers_the_shift_unless_one_is_named(self):
+        text = """
+            [shifts]
+            open: 7-12
+            [needs]
+            mon open: 1 floor, 1 barista
+            [staff]
+            Ann: floor barista
+            Bo: floor
+        """
+        for fixed in ("Ann: 2026-12-07 open\nBo: 2026-12-07 open\n", "Ann: 2026-12-07 open\n"):
+            for before, staff, gaps in self.rotas(text, fixed):
+                self.assertEqual(gaps, {})
+                self.assertEqual(self.on(staff, "Ann", MON), [("open", "barista")])
+                self.assertEqual(days_changed(before, staff), set())
+        for before, staff, gaps in self.rotas(text, "Ann: 2026-12-07 open floor\n"):
+            self.assertEqual(self.on(staff, "Ann", MON), [("open", "floor")])
+            self.assertEqual(staff["Bo"].slots, [])
+            (gap, helpers), = gaps.items()
+            self.assertEqual((gap.role, helpers), ("barista", []))
+            why, _ = rota.explain_gap(gap, helpers, staff)
+            self.assertEqual(why, "Ann is already working that day.")
+
+    def test_whoever_loses_a_shift_is_the_one_to_pick_up_the_shift_that_comes_free(self):
+        text = """
+            [shifts]
+            open: 7-12
+            [needs]
+            mon-tue open: 1
+            [staff]
+            Ann: , max 1
+            Bo: , max 1
+            Cy: , max 1
+        """
+        swaps = 0
+        for before, staff, gaps in self.rotas(text, "Ann: 2026-12-08 open\n", seeds=60):
+            self.assertEqual(gaps, {})
+            if self.on(before, "Ann", MON):
+                # Ann leaves Monday for whoever had Tuesday, not for the one with no shift.
+                swaps += 1
+                for name in ("Bo", "Cy"):
+                    self.assertEqual(len(staff[name].slots), len(before[name].slots))
+        self.assertGreater(swaps, 5)
+
+    def test_nobody_is_asked_to_do_an_extra_shift_that_would_take_over_a_fixed_one(self):
+        # Bo could cover the gap by handing Monday to Ann, if Monday weren't fixed.
+        text = """
+            [shifts]
+            open: 7-12
+            [needs]
+            mon-wed open: 1
+            [staff]
+            Ann: , max 1, off tue-wed
+            Bo: , max 1
+        """
+        for _, staff, gaps in self.rotas(text, "Bo: 2026-12-07 open\n"):
+            self.assertEqual([len(person.slots) for person in staff.values()], [0, 2])
+            (gap, helpers), = gaps.items()
+            self.assertEqual([person.name for person in helpers], ["Bo"])
+            self.assertEqual(rota.explain_gap(gap, helpers, staff),
+                             ("Bo is free that day but at their max. Ann is off.",
+                              "Bo to do it as an extra shift."))
+
+    def test_someone_with_no_shifts_of_their_own_can_have_a_fixed_one(self):
+        text = self.CAFE.replace("[if short]", "Di: floor, max 0\n[if short]")
+        for before, staff, gaps in self.rotas(text, "Di: 2026-12-09 close\n"):
+            self.assertEqual(self.on(staff, "Di", WED), [("close", "floor")])
+            self.assertEqual(days_changed(before, staff), {("Di", WED)})
+            self.assertEqual(len(gaps), 2)
+
+    def test_example_file_changes_only_where_the_fixed_shifts_are(self):
+        with open(EXAMPLE, encoding="utf-8") as file:
+            text = file.read()
+        # Jo is on the max already, so gives up a weekend shift for Wednesday's;
+        # Asha may need to swap with whoever had Saturday's.
+        for fixed, name, day, most in (("Jo: 2026-12-09 late\n", "Jo", WED, 5),
+                                       ("Asha: 2026-12-12 early floor\n", "Asha", SAT, 3)):
+            for before, staff, gaps in self.rotas(text, fixed, seeds=20):
+                self.assertEqual(gaps, {})
+                self.assertEqual(self.on(staff, name, day)[0][1], "floor")
+                self.assertEqual([len(person.slots) for person in staff.values()].count(0), 0)
+                self.assertLessEqual(len(staff[name].slots), staff[name].max_shifts)
+                self.assertLessEqual(len(days_changed(before, staff)), most)
+
+    def test_no_rota_with_the_fixed_shifts_is_better_covered_or_changes_less(self):
+        # Small random cafes, each tried every possible way. The rota must be
+        # the best by fit_in_fixed_shifts's own order: best covered, then
+        # fewest shifts over max, then fewest days changed for anybody, then
+        # everyone's number of shifts nearest to what it was.
+        roles = ["barista", "floor", None]
+        dice = random.Random(21)
+        over_max = moved_others = short = 0
+        for attempt in range(400):
+            needs = {}
+            while not 2 <= sum(count for need in needs.values() for count in need.values()) <= 7:
+                # One job a shift, so that which slot a shift gives up first isn't down to the shuffle.
+                needs = {(day, shift): {dice.choice(roles): dice.randint(1, 2)}
+                         for day in WEEK[:3] for shift in ("early", "late") if dice.random() < 0.6}
+            short_first = [({(day, "late") for day in WEEK[:3]}, None)] * dice.randint(0, 1)
+            staff = {}
+            for n in range(dice.randint(2, 4)):
+                off = {time for time in needs if dice.random() < 0.2}
+                staff[f"P{n}"] = rota.Person(f"P{n}", dice.sample(roles[:2], dice.randint(1, 2)),
+                                             dice.randint(1, 3), off)
+            before = {name: rota.Person(name, person.roles, person.max_shifts, person.off)
+                      for name, person in staff.items()}
+            rota.make_rota(needs, before, random.Random(attempt), short_first)
+            for _ in range(dice.randint(1, 2)):
+                person, (day, shift) = dice.choice(list(staff.values())), dice.choice(list(needs))
+                job = dice.choice(person.roles) if dice.random() < 0.3 else None
+                there = [[other.fixed[day][1]] if other.fixed[day][1] else other.roles
+                         for other in staff.values() if other.fixed.get(day, [None])[0] == shift]
+                if day not in person.fixed and rota.room_for(there + [[job] if job else person.roles],
+                                                            needs[day, shift]):
+                    person.fixed[day] = (shift, job)
+            gaps = rota.make_rota(needs, staff, random.Random(attempt), short_first)
+            check_rules(self, needs, staff, gaps)
+
+            people = list(staff.values())
+            slots = [rota.Slot(day, shift, role, number) for (day, shift), need in needs.items()
+                     for role, count in need.items() for number in range(count)]
+            matters = rota.how_much_each_matters(slots, short_first)
+            had = {(person.name, slot.day): (slot.shift, slot.role)
+                   for person in before.values() for slot in person.slots}
+            most = {person.name: max(person.max_shifts, len(person.fixed) + sum(
+                        slot.day not in person.fixed for slot in before[person.name].slots))
+                    for person in people}
+
+            def score(given):
+                """How good a rota is, as something to compare: higher is better."""
+                cells = {(person.name, slot.day): (slot.shift, slot.role) for slot, person in given.items()}
+                count = collections.Counter(person.name for person in given.values())
+                return ([sum(matters[slot] == each for slot in given)
+                         for each in sorted(set(matters.values()), reverse=True)],
+                        -sum(max(0, count[person.name] - person.max_shifts) for person in people),
+                        -sum(had.get(cell) != cells.get(cell) for cell in set(had) | set(cells)),
+                        -sum(abs(count[person.name] - len(before[person.name].slots)) for person in people))
+
+            def best(n, given):
+                if n == len(slots):
+                    if any(day not in {slot.day for slot, who in given.items() if who is person}
+                           for person in people for day in person.fixed):
+                        return None
+                    return score(given)
+                slot, found = slots[n], best(n + 1, given)
+                for person in people:
+                    mine = [held for held, who in given.items() if who is person]
+                    if (rota.can_work(person, slot) and len(mine) < most[person.name]
+                            and all(held.day != slot.day for held in mine)):
+                        given[slot] = person
+                        other = best(n + 1, given)
+                        del given[slot]
+                        found = max(filter(None, (found, other)), default=None)
+                return found
+
+            got = score({slot: person for person in people for slot in person.slots})
+            self.assertEqual(got, best(0, {}), f"attempt {attempt}")
+            over_max += got[1] < 0
+            moved_others += any(day not in staff[name].fixed for name, day in days_changed(before, staff))
+            short += bool(gaps)
+        self.assertGreater(min(over_max, moved_others, short), 20)
+
+    def test_everyone_else_is_covered_as_well_as_they_could_be(self):
+        # Bigger random cafes. Each fixed shift must be kept, and the rota
+        # must still cover as much as any rota keeping them could: that is
+        # worked out separately, by swapping each fixed shift for a stand-in
+        # who can only work that shift.
+        roles = ["barista", "kitchen", "floor"]
+        dice = random.Random(14)
+        fixed_shifts = short_weeks = 0
+        for attempt in range(150):
+            shifts = ["early", "late"][: dice.randint(1, 2)]
+            needs = {}
+            for day in WEEK:
+                for shift in shifts:
+                    need = {role: dice.randint(0, 2) for role in dice.sample(roles, dice.randint(1, 3))}
+                    if dice.random() < 0.2:
+                        need[None] = dice.randint(0, 2)
+                    needs[day, shift] = need
+            staff = {}
+            for n in range(dice.randint(2, 10)):
+                off = {(day, shift) for day in WEEK for shift in shifts if dice.random() < 0.25}
+                person = staff[f"P{n}"] = rota.Person(
+                    f"P{n}", dice.sample(roles, dice.randint(0, 3)), dice.randint(0, 6), off)
+            before = {name: rota.Person(name, person.roles, person.max_shifts, person.off)
+                      for name, person in staff.items()}
+            rota.make_rota(needs, before, random.Random(attempt))
+            stand_ins = {}
+            for person in staff.values():
+                for day in dice.sample(WEEK, dice.randint(0, 3) * (dice.random() < 0.4)):
+                    shift = dice.choice(shifts)
+                    job = dice.choice(person.roles) if person.roles and dice.random() < 0.4 else None
+                    there = [[other.fixed[day][1]] if other.fixed[day][1] else other.roles
+                             for other in staff.values() if other.fixed.get(day, [None])[0] == shift]
+                    if rota.room_for(there + [[job] if job else person.roles], needs[day, shift]):
+                        person.fixed[day] = (shift, job)
+                        stand_ins[f"{person.name} on {day}"] = rota.Person(
+                            f"{person.name} on {day}", [job] if job else person.roles, 1,
+                            {time for time in needs if time != (day, shift)})
+                        fixed_shifts += 1
+                staying = sum(slot.day not in person.fixed for slot in before[person.name].slots)
+                stand_ins[person.name] = rota.Person(
+                    person.name, person.roles, max(person.max_shifts - len(person.fixed), staying),
+                    person.off | {(day, shift) for day in person.fixed for shift in shifts})
+            wanted = sum(count for need in needs.values() for count in need.values())
+            best = most_coverable(needs, stand_ins)
+            gaps = rota.make_rota(needs, staff, random.Random(attempt))
+            check_rules(self, needs, staff, gaps)
+            self.assertEqual(wanted - len(gaps), best, f"attempt {attempt}")
+            if not any(person.fixed for person in staff.values()):
+                self.assertEqual(days_changed(before, staff), set())
+            short_weeks += bool(gaps)
+        self.assertGreater(fixed_shifts, 100)
+        self.assertGreater(short_weeks, 40)
+
+
 class Tags(html.parser.HTMLParser):
     """Counts the tags in a page, and fails on anything left unclosed."""
 
@@ -902,6 +1309,29 @@ class CommandLine(unittest.TestCase):
         self.assertNotEqual(first, self.run_rota("--week", "2026-12-07", "--variant", "2").stdout)
         other_week = self.run_rota("--week", "2026-12-14").stdout
         self.assertIn("ROTA  Mon 14 Dec to Sun 20 Dec 2026", other_week)
+
+    def test_fixed_shifts_go_into_the_rota_that_was_printed_without_them(self):
+        with open(EXAMPLE, encoding="utf-8") as file:
+            text = file.read()
+        with tempfile.TemporaryDirectory() as folder:
+            cafe = os.path.join(folder, "cafe.txt")
+
+            def printed(extra, hashseed):
+                with open(cafe, "w", encoding="utf-8") as file:
+                    file.write(text + extra)
+                result = subprocess.run(
+                    [sys.executable, os.path.join(HERE, "rota.py"), cafe, "--week", "2026-12-07"],
+                    capture_output=True, text=True, env={**os.environ, "PYTHONHASHSEED": hashseed})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.splitlines()
+
+            before = printed("", "1")
+            after = printed("[fixed shifts]\nHamza: 2026-12-10 late\n", "1")
+            self.assertEqual(after, printed("[fixed shifts]\nHamza: 2026-12-10 late\n", "2"))
+        thursday = next(n for n, line in enumerate(after) if line.startswith("Thu 10"))
+        self.assertNotIn("Hamza", before[thursday + 1])
+        self.assertIn("Hamza", after[thursday + 1])
+        self.assertLessEqual(sum(a != b for a, b in zip(before, after)), 8)
 
     def test_bad_file_gives_a_plain_message(self):
         result = subprocess.run([sys.executable, os.path.join(HERE, "rota.py"), "no-such-file.txt"],
