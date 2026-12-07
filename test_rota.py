@@ -1190,7 +1190,7 @@ class GivenOut(unittest.TestCase):
         check_rules(self, needs, staff, gaps)
         return staff, gaps
 
-    def test_what_was_given_out_is_kept_in_a_file_beside_the_cafe_file(self):
+    def test_what_was_given_out_is_kept_in_a_folder_beside_the_cafe_file(self):
         shifts, needs, staff = read("""
             [shifts]
             open: 7-12
@@ -1206,8 +1206,9 @@ class GivenOut(unittest.TestCase):
         rota.make_rota(needs, staff, random.Random(1))
         with tempfile.TemporaryDirectory() as folder:
             kept_in = rota.given_out_file(os.path.join(folder, "cafe.txt"), WEEK)
-            self.assertEqual(str(kept_in), os.path.join(folder, "cafe-given-out-2026-12-07.txt"))
+            self.assertEqual(str(kept_in), os.path.join(folder, "given-out", "cafe-2026-12-07.txt"))
             self.assertIsNone(rota.read_given_out(kept_in, WEEK))
+            self.assertEqual(os.listdir(folder), [])
             rota.write_given_out(kept_in, WEEK, staff)
             self.assertEqual(rota.read_given_out(kept_in, WEEK),
                              {name: days for name, days in cells_of(staff).items() if days})
@@ -1225,8 +1226,42 @@ class GivenOut(unittest.TestCase):
                 kept_in.write_text("Bo: 2026-12-07 open\n" + mistake, encoding="utf-8")
                 with self.assertRaises(rota.Problem) as caught:
                     rota.read_given_out(kept_in, WEEK)
-                self.assertIn("cafe-given-out-2026-12-07.txt, line 2: expected 'name: date shift job, ...'",
+                self.assertIn("cafe-2026-12-07.txt, line 2: expected 'name: date shift job, ...'",
                               str(caught.exception))
+
+    def test_ones_kept_beside_the_cafe_file_are_moved_into_the_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def write(name, text):
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as file:
+                    file.write(text)
+
+            def files():
+                return sorted(os.path.relpath(os.path.join(where, name), folder)
+                              for where, _, names in os.walk(folder) for name in names)
+
+            cafe = os.path.join(folder, "cafe.txt")
+            others = ["cafe.txt", "cafe-given-out-notes.txt", "other-given-out-2026-12-07.txt", "rota.html"]
+            for name in others:
+                write(name, "")
+            self.assertEqual(rota.move_into_folder(cafe), [])
+            self.assertEqual(files(), sorted(others))  # and no empty folder is made
+
+            write("cafe-given-out-2026-12-07.txt", "Ann: 2026-12-07 open\n")
+            write("cafe-given-out-2026-11-30.txt", "Bo: 2026-12-06 close\n")
+            self.assertEqual(rota.move_into_folder(cafe),
+                             ["Moved cafe-given-out-2026-11-30.txt to given-out/cafe-2026-11-30.txt",
+                              "Moved cafe-given-out-2026-12-07.txt to given-out/cafe-2026-12-07.txt"])
+            kept = [os.path.join("given-out", "cafe-2026-11-30.txt"), os.path.join("given-out", "cafe-2026-12-07.txt")]
+            self.assertEqual(files(), sorted(others + kept))
+            self.assertEqual(rota.read_given_out(rota.given_out_file(cafe, WEEK), WEEK), {"Ann": {MON: ("open", None)}})
+            self.assertEqual(rota.move_into_folder(cafe), [])
+
+            # One for a week that has one in the folder already is not put in its place.
+            write("cafe-given-out-2026-12-07.txt", "Cy: 2026-12-07 open\n")
+            told, = rota.move_into_folder(cafe)
+            self.assertIn("Not using cafe-given-out-2026-12-07.txt: given-out/cafe-2026-12-07.txt is the one", told)
+            self.assertEqual(files(), sorted(others + kept + ["cafe-given-out-2026-12-07.txt"]))
+            self.assertEqual(rota.read_given_out(rota.given_out_file(cafe, WEEK), WEEK), {"Ann": {MON: ("open", None)}})
 
     def test_a_week_that_was_given_out_stays_as_it_was(self):
         # Ann can do one job of the two each day, so every day is short and
@@ -1876,12 +1911,23 @@ class CommandLine(unittest.TestCase):
             plain = run()
             self.assertEqual(os.listdir(folder), ["cafe.txt"])
             given_out = run("--given-out")
-            self.assertEqual(sorted(os.listdir(folder)), ["cafe-given-out-2026-12-07.txt", "cafe.txt"])
+            self.assertEqual(sorted(os.listdir(folder)), ["cafe.txt", "given-out"])
+            self.assertEqual(os.listdir(os.path.join(folder, "given-out")), ["cafe-2026-12-07.txt"])
             self.assertEqual(os.listdir(elsewhere), [])
             self.assertEqual(given_out.stdout, plain.stdout)
-            self.assertIn("Remembered as given out, in cafe-given-out-2026-12-07.txt", given_out.stderr)
+            self.assertIn("Remembered as given out, in given-out/cafe-2026-12-07.txt", given_out.stderr)
             self.assertEqual(run().stdout, plain.stdout + "\nNo changes to the rota given out.\n")
             self.assertEqual(run("--variant", "2").stdout, run().stdout)
+
+            # One saved beside the cafe file, as they used to be, is moved into the folder and used.
+            os.rename(os.path.join(folder, "given-out", "cafe-2026-12-07.txt"),
+                      os.path.join(folder, "cafe-given-out-2026-12-07.txt"))
+            os.rmdir(os.path.join(folder, "given-out"))
+            moved = run()
+            self.assertEqual(moved.stdout, plain.stdout + "\nNo changes to the rota given out.\n")
+            self.assertEqual(moved.stderr, "Moved cafe-given-out-2026-12-07.txt to given-out/cafe-2026-12-07.txt\n")
+            self.assertEqual(sorted(os.listdir(folder)), ["cafe.txt", "given-out"])
+            self.assertEqual(run().stderr, "")
 
             # Hamza was on the Monday late. Now he can't do it.
             with open(cafe, "w", encoding="utf-8") as file:

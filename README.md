@@ -204,12 +204,12 @@ When you give a rota out, run it with `--given-out`:
 
     python3 rota.py --sheet --given-out
 
-That saves the rota beside the cafe file, as `cafe-given-out-2026-12-14.txt`
-for the week starting Monday 14 December. From then on, whatever you change
-in `cafe.txt` for that week (time off, a max, `[needs]`, a fixed shift), the
-rota is the one you gave out with as few people's days changed as possible,
-not a new one worked out from nothing. Under the rota it lists exactly who
-is affected:
+That saves the rota in a `given-out` folder beside the cafe file, as
+`given-out/cafe-2026-12-14.txt` for the week starting Monday 14 December.
+From then on, whatever you change in `cafe.txt` for that week (time off, a
+max, `[needs]`, a fixed shift), the rota is the one you gave out with as few
+people's days changed as possible, not a new one worked out from nothing.
+Under the rota it lists exactly who is affected:
 
     CHANGES to the rota given out
 
@@ -230,8 +230,14 @@ is affected:
   week.
 - The saved file is a plain list, a line for each person. If what people were
   told differs from it, say two of them swapped, edit it to match.
-- To work the week out from nothing again, delete the file. Files for weeks
-  gone by can be deleted too.
+- To work the week out from nothing again, delete the file.
+- The files are your record of what went out, so keep the ones for weeks
+  gone by. Git doesn't ignore the folder: commit it along with `cafe.txt`
+  (`git add given-out`, then commit) and each week's rota is kept with its
+  history. Only last week's and this week's are ever read.
+- Files saved by an earlier version sit beside `cafe.txt`, named like
+  `cafe-given-out-2026-12-14.txt`. The next run moves them into the folder
+  and says so.
 - Without `--week` you get next week. For a week that has already started,
   say which: `python3 rota.py --week 2026-12-14`.
 

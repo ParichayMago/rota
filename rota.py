@@ -48,6 +48,7 @@ from pathlib import Path
 
 DEFAULT_FILE = "cafe.txt"
 SHEET_FILE = "rota.html"
+GIVEN_OUT_FOLDER = "given-out"  # beside the cafe file
 DEFAULT_MAX_SHIFTS = 5  # for staff whose line has no "max"
 SEARCH_LIMIT = 3000  # see keep_what_we_can
 DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -379,9 +380,39 @@ def room_for(people, wanted):
 # ---------------------------------------------------------------- the rota given out
 
 def given_out_file(cafe_file, week):
-    """Where a week's given-out rota is kept: beside the cafe file, named after it and the Monday."""
+    """Where a week's given-out rota is kept: in a folder beside the cafe file, named after it and the Monday."""
     cafe_file = Path(cafe_file)
-    return cafe_file.with_name(f"{cafe_file.stem}-given-out-{week[0]}.txt")
+    return cafe_file.with_name(GIVEN_OUT_FOLDER) / f"{cafe_file.stem}-{week[0]}.txt"
+
+
+def move_into_folder(cafe_file):
+    """Move given-out rotas from beside the cafe file, where they used to be kept, into the folder.
+
+    Returns a line to tell the user for each one found. One whose week
+    already has a file in the folder is left where it is.
+    """
+    cafe_file = Path(cafe_file)
+    start = f"{cafe_file.stem}-given-out-"
+    told = []
+    for old in sorted(cafe_file.parent.glob("*.txt")):
+        try:
+            monday = date.fromisoformat(old.stem[len(start):]) if old.name.startswith(start) else None
+        except ValueError:
+            monday = None
+        if monday is None or not old.is_file():
+            continue
+        new = given_out_file(cafe_file, [monday])
+        if new.exists():
+            told.append(f"Not using {old.name}: {GIVEN_OUT_FOLDER}/{new.name} is the one for that week. "
+                        "Delete whichever is not what went out.")
+            continue
+        try:
+            new.parent.mkdir(exist_ok=True)
+            old.rename(new)
+        except OSError as error:
+            raise Problem(f"can't move {old.name} into the {GIVEN_OUT_FOLDER} folder: {error.strerror}") from None
+        told.append(f"Moved {old.name} to {GIVEN_OUT_FOLDER}/{new.name}")
+    return told
 
 
 def read_given_out(path, week):
@@ -423,7 +454,11 @@ def write_given_out(path, week, staff):
                            for slot in sorted(person.slots))
         if shifts:
             lines.append(f"{person.name}: {shifts}")
-    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        Path(path).parent.mkdir(exist_ok=True)
+        Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError as error:
+        raise Problem(f"can't save {path}: {error.strerror}") from None
 
 
 def changes_since(given_out, week, staff):
@@ -1337,6 +1372,8 @@ def main():
     week_before = week_containing(week[0] - timedelta(days=1))
     try:
         shifts, needs, staff, short_first = read_cafe_file(args.file, week)
+        for line in move_into_folder(args.file):
+            print(line, file=sys.stderr)
         given_out = read_given_out(kept_in, week)
         before_that = read_given_out(given_out_file(args.file, week_before), week_before)
     except Problem as problem:
@@ -1345,8 +1382,11 @@ def main():
     gaps = make_rota(needs, staff, random.Random(f"{week[0]} {args.variant}"), short_first, given_out, nights)
     print_rota(week, shifts, needs, staff, gaps, given_out=given_out, nights=nights)
     if args.given_out:
-        write_given_out(kept_in, week, staff)
-        print(f"\nRemembered as given out, in {kept_in.name}", file=sys.stderr)
+        try:
+            write_given_out(kept_in, week, staff)
+        except Problem as problem:
+            sys.exit(f"rota: {problem}")
+        print(f"\nRemembered as given out, in {GIVEN_OUT_FOLDER}/{kept_in.name}", file=sys.stderr)
     if args.sheet:
         sheet = Path(SHEET_FILE)
         sheet.write_text(sheet_html(week, shifts, needs, staff, gaps), encoding="utf-8")
