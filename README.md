@@ -180,8 +180,12 @@ few people's days as it can:
 
 - If they were free that day and nobody was on the shift, they are added and
   nothing else changes.
-- If someone else had the shift, that person comes off it, and takes over a
-  shift the fixed person gives up if there is one they can do.
+- If someone else had the shift, that person comes off it. If the fixed
+  person was on another shift that day, they take that one over if they can
+  do it.
+- The fixed person keeps every other shift they had. A shift you fix is
+  never paid for with one of their others, even when that takes them over
+  their max and someone else could have taken one.
 - Other people are moved only when a shift would otherwise be left uncovered
   that needn't be, or someone would be opening the morning after a close.
   Where the gaps fall still follows the order in "When you're short".
@@ -195,9 +199,13 @@ out, every change is treated this carefully (next section).
 The details:
 
 - A fixed shift never takes anyone else over their max. The person themself
-  goes over only when it's an extra: they were already on their max, and
-  taking another of their shifts away would leave it uncovered. The rota says
-  so under the table: `Seun is on 6 shifts, 1 over max, ...`.
+  goes over when it's an extra shift for them and they were already on their
+  max: they keep the others, and the rota says so under the table:
+  `Seun is on 6 shifts, 1 over max, ...`.
+- One thing can still move one of their other shifts: opening the morning
+  after a close. Fix someone on a close and their open the next morning is
+  swapped with someone else's shift that day if it can be, and otherwise
+  goes to whoever can take it. To keep them on that open, fix it too.
 - If they do more than one job, they get whichever covers the shift best. To
   choose it yourself, add it: `Marta: 2026-12-19 open floor`.
 - To have someone work two shifts in one day, list both:
@@ -205,11 +213,8 @@ The details:
   her from the open to the close. Nobody is given two shifts in a day any
   other way. Her cell in the rota shows both, the sheet for the wall has a
   line for each, and `--given-out` remembers both.
-- A second shift is one more towards their max. If that takes them over and
-  someone else is free to take one of their other shifts, they hand it over;
-  otherwise they keep them all and the rota says they're over. And if it is
-  a close, their open the next morning goes to someone else when anyone can
-  take it.
+- A second shift is an extra one like any other: they keep the rest of
+  their week, and the rota says if that puts them over their max.
 - It can be a day they're normally off in `[staff]`: listing it here is how
   you say they agreed to come in. A date they're away under `[time off]` is
   reported as a mistake.

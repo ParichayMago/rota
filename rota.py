@@ -791,27 +791,30 @@ def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=())
          Those in `left_alone`, as (name, date of the close), don't count:
          they are the ones in a rota given out, which is not changed to be
          rid of them
-      4. with nobody newly over their max who needn't be. Only someone with
-         a fixed shift can be over, and only by keeping the other shifts
-         they had: that is what makes a fixed shift an extra one when the
-         week would be worse covered without it
-      5. of all the rotas like that, the one where the fewest days change
+      4. of all the rotas like that, the one where the fewest days change
          for anybody: a day counts as changed if they work a different
          shift or job on it, or work it instead of being off, or the other
          way round. On a day someone is fixed on two shifts, each of the
          two counts
-      6. if that still leaves a choice, with people's numbers of shifts as
+      5. if that still leaves a choice, with people's numbers of shifts as
          near as possible to what they were, so that someone who loses a
-         shift is the one to pick up a shift that comes free
+         shift is the one to pick up a shift that comes free. For someone
+         with a fixed shift that number is their fixed shifts and as many
+         others as they had, so that they are the last to lose one
+
+    Nobody goes over their max except someone with a fixed shift, who may
+    have that and as many others as they had: a fixed shift doesn't cost
+    them one of the shifts they were on, even if somebody else could take
+    it and bring them back to their max.
 
     Shifts are not evened out again afterwards: that would move people.
 
     Leaving short nights aside, this is a cheapest-flow problem. A unit
     flows from START through a person, one of their days and a slot to END
     when that person takes that slot. (A day they are fixed on is a day for
-    each shift they are fixed on, which is how they come to work two.) Each thing in the list is worth more
-    than everything below it put together: a fixed shift, then covering a
-    slot (more the more the slot matters), then a shift over someone's max,
+    each shift they are fixed on, which is how they come to work two.) Each
+    thing in the list is worth more than everything below it put together:
+    a fixed shift, then covering a slot (more the more the slot matters),
     then a changed day, then a shift more or fewer than someone had. The
     cheapest flow is found a unit at a time, each along the cheapest route
     left, which may undo part of an earlier one.
@@ -845,8 +848,7 @@ def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=())
     step = len(slots) + 1
     shift_more_or_fewer = 1
     changed_day = 2 * len(slots) + 1
-    over_max = changed_day * (2 * len(slots) + 1)
-    a_short_night = over_max * step
+    a_short_night = changed_day * (2 * len(slots) + 1)
     worth = {score: a_short_night * step ** (n + 1) for n, score in enumerate(scores)}
     fixed_worth = a_short_night * step ** (len(scores) + 1)
 
@@ -857,15 +859,15 @@ def keep_what_we_can(people, slots, matters, before, nights=None, left_alone=())
     taking = []  # (person, slot, where the arc is that is used up if they take it)
     for person in people:
         had = before.get(person.name, {})
-        had_count = sum(len(on) for on in had.values())
+        expected = sum(len(on) for on in had.values())
         most = person.max_shifts
-        if person.fixed:  # they may keep what they had on their other days as well
-            most = max(most, sum(len(on) for on in person.fixed.values())
-                       + sum(day not in person.fixed for day in had))
+        if person.fixed:  # they keep what they had on their other days as well, whatever their max
+            expected = (sum(len(on) for on in person.fixed.values())
+                        + sum(day not in person.fixed for day in had))
+            most = max(most, expected)
         me = node()
         for n in range(most):  # their 1st shift, their 2nd, ...
-            arc(START, me, (shift_more_or_fewer if n >= had_count else -shift_more_or_fewer)
-                + (over_max if n >= max(person.max_shifts, had_count) else 0))
+            arc(START, me, shift_more_or_fewer if n >= expected else -shift_more_or_fewer)
         days = {}
         for slot in slots:
             if not can_work(person, slot):
