@@ -80,11 +80,15 @@ and a date works as a day, so a one-off is one more line:
 - Every shift gets the people it needs, each in a job they can do.
 - Nobody works when they're off, twice in one day, or more than their max
   (unless you fix them on a shift that says otherwise).
+- Nobody opens the morning after they closed, unless the week can't be
+  covered as well any other way. Then the rota says who (see "Opening the
+  day after closing").
 - Anyone you list under `[fixed shifts]` is on that shift, and it changes as
   little as possible of the rota you'd have had without that line.
 - Shifts are shared so everyone works as near as possible to the same
-  fraction of their max. When that leaves someone a shift up or down, who it
-  is changes from week to week.
+  fraction of their max, short of having someone open after a close to do
+  it. When that leaves someone a shift up or down, who it is changes from
+  week to week.
 
 ## When you're short
 
@@ -125,6 +129,31 @@ ways to put it in:
   Their extra shift may land on any day. Before the rota has been given out
   that works the whole week out afresh, so other people's shifts move too.
 
+## Opening the day after closing
+
+Nobody is given the last shift of one day and the first shift of the next.
+Which those are comes from the order under `[shifts]`: the first one listed
+is the open and the last is the close.
+
+It gives way to one thing only: covering the week. If a shift would go
+short, or a gap would fall somewhere worse by the order above, then someone
+does open after closing, as few times in the week as it takes, and the rota
+says so under the table:
+
+    Seun: Mon 14 close then Tue 15 open. No other way covers the week as well.
+
+- A fixed shift counts as part of what has to be covered. Fix someone on a
+  close and their open the next morning goes to someone else if anyone can
+  take it. Fix them on both and they do both.
+- If last week's rota was given out, whoever closed its Sunday is kept off
+  this Monday's open in the same way.
+- For a week that has already been given out, anyone it has opening after a
+  close is moved off one of the two, with as few other changes as possible,
+  and they are all listed under `CHANGES to the rota given out`.
+- In a week with a great many of these to untangle it stops looking after a
+  while, and the line under the table then ends "No way round it was found,
+  but there wasn't time to try them all."
+
 ## Putting someone on a particular shift
 
 Under `[fixed shifts]`, write the person, the date and the shift:
@@ -141,8 +170,8 @@ few people's days as it can:
 - If someone else had the shift, that person comes off it, and takes over a
   shift the fixed person gives up if there is one they can do.
 - Other people are moved only when a shift would otherwise be left uncovered
-  that needn't be. Where the gaps fall still follows the order in "When
-  you're short".
+  that needn't be, or someone would be opening the morning after a close.
+  Where the gaps fall still follows the order in "When you're short".
 - Shifts are not shared out again afterwards, so the week may be slightly
   less even than it was.
 
@@ -188,9 +217,10 @@ is affected:
   those people, run it with `--given-out` again, so the next change starts
   from the rota they now have.
 - Other people are moved only when a shift would otherwise be left uncovered
-  that needn't be, and where the gaps fall still follows the order in "When
-  you're short". Above, nobody was free to take Lucy's Saturday open, so one
-  of the two baristas on the quieter close covers it and the close goes short.
+  that needn't be, or someone would be opening the morning after a close.
+  Where the gaps fall still follows the order in "When you're short". Above,
+  nobody was free to take Lucy's Saturday open, so one of the two baristas on
+  the quieter close covers it and the close goes short.
 - Someone who was given an extra shift by fixing it keeps it.
 - Shifts are not shared out again, and `--variant` no longer rearranges the
   week.

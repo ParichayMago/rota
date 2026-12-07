@@ -3,6 +3,9 @@
 
 [shifts]
 # name: hours (the hours are only printed, any text will do)
+# List them in the order they come in the day. Nobody is put on the first
+# one the morning after the last one, unless there's no other way to cover
+# the week.
 early: 07:00-12:30
 late:  12:00-17:30
 

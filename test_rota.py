@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 
 import rota
 
@@ -78,14 +78,24 @@ def cells_of(staff):
             for person in staff.values()}
 
 
-def how_good_and_how_good_it_could_be(needs, staff, short_first, had, given_out):
+def how_many_short_nights(cells, nights):
+    """Counted from {(name, date): (shift, job)}, without using anything of rota's."""
+    found = 0
+    for (name, day), (shift, _) in cells.items() if nights else ():
+        if shift == nights.open:
+            eve = cells.get((name, day - timedelta(days=1)), [None])[0]
+            found += eve == nights.close or (day == nights.monday and name in nights.already)
+    return found
+
+
+def how_good_and_how_good_it_could_be(needs, staff, short_first, had, given_out, nights=None):
     """Score the rota in `staff`, and the best rota there could be, found by trying them all.
 
     A score is something to compare, higher is better, in keep_what_we_can's
-    order: best covered, then fewest shifts newly over max, then fewest days
-    changed from `had` for anybody, then everyone's number of shifts nearest
-    to what it was. `given_out` says whether `had` was given out, or only
-    worked out as if nothing were fixed.
+    order: best covered, then fewest short nights, then fewest shifts newly
+    over max, then fewest days changed from `had` for anybody, then
+    everyone's number of shifts nearest to what it was. `given_out` says
+    whether `had` was given out, or only worked out as if nothing were fixed.
     """
     people = list(staff.values())
     slots = [rota.Slot(day, shift, role, number) for (day, shift), need in needs.items()
@@ -102,6 +112,7 @@ def how_good_and_how_good_it_could_be(needs, staff, short_first, had, given_out)
         count = collections.Counter(person.name for person in given.values())
         return ([sum(matters[slot] == each for slot in given)
                  for each in sorted(set(matters.values()), reverse=True)],
+                -how_many_short_nights(cells, nights),
                 -sum(max(0, count[person.name] - max(person.max_shifts, len(had.get(person.name, {}))))
                      for person in people),
                 -sum(was.get(cell) != cells.get(cell) for cell in set(was) | set(cells)),
@@ -1063,7 +1074,7 @@ class FixedShifts(unittest.TestCase):
         # the best by keep_what_we_can's own order.
         roles = ["barista", "floor", None]
         dice = random.Random(21)
-        over_max = moved_others = short = 0
+        over_max = moved_others = short = short_nights = 0
         for attempt in range(400):
             needs = {}
             while not 2 <= sum(count for need in needs.values() for count in need.values()) <= 7:
@@ -1078,7 +1089,9 @@ class FixedShifts(unittest.TestCase):
                                              dice.randint(1, 3), off)
             before = {name: rota.Person(name, person.roles, person.max_shifts, person.off)
                       for name, person in staff.items()}
-            rota.make_rota(needs, before, random.Random(attempt), short_first)
+            # Half the time nobody should start early the morning after finishing late.
+            nights = dice.choice([None, rota.ShortNights("late", "early", MON, set(dice.sample(list(staff), 1)))])
+            rota.make_rota(needs, before, random.Random(attempt), short_first, nights=nights)
             for _ in range(dice.randint(1, 2)):
                 person, (day, shift) = dice.choice(list(staff.values())), dice.choice(list(needs))
                 job = dice.choice(person.roles) if dice.random() < 0.3 else None
@@ -1087,16 +1100,18 @@ class FixedShifts(unittest.TestCase):
                 if day not in person.fixed and rota.room_for(there + [[job] if job else person.roles],
                                                             needs[day, shift]):
                     person.fixed[day] = (shift, job)
-            gaps = rota.make_rota(needs, staff, random.Random(attempt), short_first)
+            gaps = rota.make_rota(needs, staff, random.Random(attempt), short_first, nights=nights)
             check_rules(self, needs, staff, gaps)
 
             got, best = how_good_and_how_good_it_could_be(
-                needs, staff, short_first, cells_of(before), given_out=False)
+                needs, staff, short_first, cells_of(before), given_out=False, nights=nights)
             self.assertEqual(got, best, f"attempt {attempt}")
-            over_max += got[1] < 0
+            self.assertFalse(nights and nights.cut_short)
+            short_nights += got[1] < 0
+            over_max += got[2] < 0
             moved_others += any(day not in staff[name].fixed for name, day in days_changed(before, staff))
             short += bool(gaps)
-        self.assertGreater(min(over_max, moved_others, short), 20)
+        self.assertGreater(min(over_max, moved_others, short, short_nights), 20)
 
     def test_everyone_else_is_covered_as_well_as_they_could_be(self):
         # Bigger random cafes. Each fixed shift must be kept, and the rota
@@ -1105,7 +1120,7 @@ class FixedShifts(unittest.TestCase):
         # who can only work that shift.
         roles = ["barista", "kitchen", "floor"]
         dice = random.Random(14)
-        fixed_shifts = short_weeks = 0
+        fixed_shifts = short_weeks = short_nights = 0
         for attempt in range(150):
             shifts = ["early", "late"][: dice.randint(1, 2)]
             needs = {}
@@ -1122,7 +1137,9 @@ class FixedShifts(unittest.TestCase):
                     f"P{n}", dice.sample(roles, dice.randint(0, 3)), dice.randint(0, 6), off)
             before = {name: rota.Person(name, person.roles, person.max_shifts, person.off)
                       for name, person in staff.items()}
-            rota.make_rota(needs, before, random.Random(attempt))
+            # Minding who opens after a close must never cost a covered shift.
+            nights = rota.short_nights_of(dict.fromkeys(shifts), WEEK) if attempt % 2 else None
+            rota.make_rota(needs, before, random.Random(attempt), nights=nights)
             stand_ins = {}
             for person in staff.values():
                 for day in dice.sample(WEEK, dice.randint(0, 3) * (dice.random() < 0.4)):
@@ -1142,14 +1159,16 @@ class FixedShifts(unittest.TestCase):
                     person.off | {(day, shift) for day in person.fixed for shift in shifts})
             wanted = sum(count for need in needs.values() for count in need.values())
             best = most_coverable(needs, stand_ins)
-            gaps = rota.make_rota(needs, staff, random.Random(attempt))
+            gaps = rota.make_rota(needs, staff, random.Random(attempt), nights=nights)
             check_rules(self, needs, staff, gaps)
             self.assertEqual(wanted - len(gaps), best, f"attempt {attempt}")
             if not any(person.fixed for person in staff.values()):
                 self.assertEqual(days_changed(before, staff), set())
             short_weeks += bool(gaps)
+            short_nights += bool(rota.short_nights_in(staff, nights))
         self.assertGreater(fixed_shifts, 100)
         self.assertGreater(short_weeks, 40)
+        self.assertGreater(short_nights, 10)
 
 
 class GivenOut(unittest.TestCase):
@@ -1333,8 +1352,8 @@ class GivenOut(unittest.TestCase):
         # tried; none may beat the one worked out, by keep_what_we_can's order.
         roles = ["barista", "floor", None]
         dice = random.Random(8)
-        kept_everyone = moved_someone = short = 0
-        for attempt in range(400):
+        kept_everyone = moved_someone = short = short_nights = fewer_short_nights = 0
+        for attempt in range(600):
             def few(needs):
                 return 2 <= sum(count for need in needs.values() for count in need.values()) <= 7
 
@@ -1348,7 +1367,13 @@ class GivenOut(unittest.TestCase):
                 off = {time for time in needs if dice.random() < 0.2}
                 before[f"P{n}"] = rota.Person(f"P{n}", dice.sample(roles[:2], dice.randint(1, 2)),
                                               dice.randint(1, 3), off)
-            rota.make_rota(needs, before, random.Random(attempt), short_first)
+            # A third of the time it went out before anyone minded a late then
+            # an early, a third after, and a third nobody minds at all.
+            nights = rota.ShortNights("late", "early", MON, set(dice.sample(list(before), 1)))
+            minded = dice.choice(["never", "since", "always"])
+            rota.make_rota(needs, before, random.Random(attempt), short_first,
+                           nights=nights if minded == "always" else None)
+            nights = None if minded == "never" else nights
 
             staff = {name: rota.Person(name, person.roles, person.max_shifts, set(person.off))
                      for name, person in before.items()}
@@ -1373,14 +1398,195 @@ class GivenOut(unittest.TestCase):
                 elif len(staff) > 1 and not person.fixed:
                     del staff[person.name]
             had = cells_of(before)
-            gaps = rota.make_rota(needs, staff, random.Random(attempt + 1000), short_first, had)
+            gaps = rota.make_rota(needs, staff, random.Random(attempt + 1000), short_first, had, nights)
             check_rules(self, needs, staff, gaps)
-            got, best = how_good_and_how_good_it_could_be(needs, staff, short_first, had, given_out=True)
+            got, best = how_good_and_how_good_it_could_be(needs, staff, short_first, had, True, nights)
             self.assertEqual(got, best, f"attempt {attempt}")
-            kept_everyone += got[2] == 0
-            moved_someone += got[2] < -1
+            self.assertFalse(nights and nights.cut_short)
+            kept_everyone += got[3] == 0
+            moved_someone += got[3] < -1
             short += bool(gaps)
-        self.assertGreater(min(kept_everyone, moved_someone, short), 40)
+            short_nights += got[1] < 0
+            fewer_short_nights += minded == "since" and -got[1] < how_many_short_nights(
+                {(name, day): cell for name, days in had.items() for day, cell in days.items()}, nights)
+        self.assertGreater(min(kept_everyone, moved_someone, short, short_nights, fewer_short_nights), 25)
+
+
+class OpeningAfterClosing(unittest.TestCase):
+    NIGHTS = dict(close="close", open="open", monday=MON, already=set())
+
+    def rota(self, text, seed, given_out=None, minded=True, already=()):
+        shifts, needs, staff, short_first = read_all(text)
+        nights = rota.ShortNights(**dict(self.NIGHTS, already=set(already))) if minded else None
+        gaps = rota.make_rota(needs, staff, random.Random(seed), short_first, given_out, nights)
+        check_rules(self, needs, staff, gaps)
+        out = io.StringIO()
+        rota.print_rota(WEEK, shifts, needs, staff, gaps, out, given_out, nights)
+        short_nights = [(person.name, day) for person, day in rota.short_nights_in(staff, nights or
+                                                                                  rota.ShortNights(**self.NIGHTS))]
+        return staff, gaps, short_nights, out.getvalue()
+
+    def test_the_first_and_last_shifts_listed_are_the_open_and_the_close(self):
+        shifts = {"early": "7-12", "mid": "10-3", "late": "12-5"}
+        self.assertEqual(rota.short_nights_of(shifts, WEEK),
+                         rota.ShortNights(close="late", open="early", monday=MON, already=set()))
+        self.assertIsNone(rota.short_nights_of({"day": "9-5"}, WEEK))
+        # Whoever closed on the Sunday of the week given out before has had a late night too.
+        sunday = MON - timedelta(days=1)
+        before = {"Ann": {sunday: ("late", "floor")}, "Bo": {sunday: ("early", None)},
+                  "Cy": {sunday - timedelta(days=1): ("late", None)}, "Di": {}}
+        self.assertEqual(rota.short_nights_of(shifts, WEEK, before).already, {"Ann"})
+
+    # Plenty of people for a shift each way every weekday.
+    EASY = """
+        [shifts]
+        open: 7-12
+        close: 12-5
+        [needs]
+        mon-fri open: 1
+        mon-fri close: 1
+        [staff]
+        Ann: , max 4
+        Bo: , max 4
+        Cy: , max 4
+    """
+
+    def test_nobody_does_when_the_week_can_be_covered_without(self):
+        with open(EXAMPLE, encoding="utf-8") as file:
+            example = file.read().replace("early", "open").replace("late", "close")
+        for text in (self.EASY, example):
+            would_have = 0
+            for seed in range(20):
+                staff, gaps, short_nights, printed = self.rota(text, seed)
+                self.assertEqual((gaps, short_nights), ({}, []))
+                self.assertNotIn("No other way", printed)
+                would_have += bool(self.rota(text, seed, minded=False)[2])
+                if text is self.EASY:  # and the shifts are still shared as evenly as before
+                    self.assertEqual(sorted(len(person.slots) for person in staff.values()), [3, 3, 4])
+            self.assertGreater(would_have, 15)
+
+    def test_someone_does_when_there_is_no_other_way_to_cover_it(self):
+        text = """
+            [shifts]
+            open: 7-12
+            close: 12-5
+            [needs]
+            mon close: 1
+            tue open: 1
+            [staff]
+            Ann: , max 2
+            Bo: , max 1, off tue
+        """
+        for seed in range(20):
+            # Bo can take the Monday, so Ann needn't do both.
+            staff, gaps, short_nights, printed = self.rota(text, seed)
+            self.assertEqual((gaps, short_nights), ({}, []))
+            self.assertEqual([slot_days(person) for person in staff.values()], [{TUE}, {MON}])
+            # Bo can't, so Ann does, and the rota says why.
+            staff, gaps, short_nights, printed = self.rota(text.replace("off tue", "off mon-tue"), seed)
+            self.assertEqual((gaps, short_nights), ({}, [("Ann", MON)]))
+            self.assertIn("\nAnn: Mon 7 close then Tue 8 open. No other way covers the week as well.\n",
+                          printed)
+
+    def test_a_close_on_the_sunday_before_counts(self):
+        text = """
+            [shifts]
+            open: 7-12
+            close: 12-5
+            [needs]
+            mon open: 1
+            mon close: 1
+            [staff]
+            Ann: , max 1
+            Bo: , max 1
+        """
+        for seed in range(20):
+            staff, gaps, short_nights, printed = self.rota(text, seed, already=["Ann"])
+            self.assertEqual((gaps, short_nights), ({}, []))
+            self.assertEqual([slot.shift for slot in staff["Ann"].slots], ["close"])
+            staff, gaps, short_nights, printed = self.rota(text, seed, already=["Ann", "Bo"])
+            self.assertEqual(gaps, {})
+            self.assertEqual(len(short_nights), 1)
+            self.assertIn(": Sun 6 close then Mon 7 open. No other way covers the week as well.\n", printed)
+
+    def test_a_fixed_close_moves_their_open_the_next_morning_to_someone_else(self):
+        was_open = 0
+        for seed in range(30):
+            before, _, _, _ = self.rota(self.EASY, seed)
+            for name in before:
+                if TUE in slot_days(before[name]) and MON not in slot_days(before[name]):
+                    break
+            fixed = self.EASY + f"[fixed shifts]\n{name}: 2026-12-07 close\n"
+            staff, gaps, short_nights, printed = self.rota(fixed, seed)
+            self.assertEqual((gaps, short_nights), ({}, []))
+            on = {slot.day: slot.shift for slot in staff[name].slots}
+            self.assertEqual((on[MON], on.get(TUE) == "open"), ("close", False))
+            was_open += {slot.day: slot.shift for slot in before[name].slots}[TUE] == "open"
+            # Fixing both makes it their choice, and the rota still says so.
+            staff, gaps, short_nights, printed = self.rota(fixed + f"{name}: 2026-12-08 open\n", seed)
+            self.assertEqual((gaps, short_nights), ({}, [(name, MON)]))
+            self.assertIn(f"\n{name}: Mon 7 close then Tue 8 open. No other way", printed)
+        self.assertGreater(was_open, 5)
+
+    def test_a_rota_given_out_before_anyone_minded_changes_only_where_it_must(self):
+        most = 0
+        for seed in range(30):
+            before, _, was_short, _ = self.rota(self.EASY, seed, minded=False)
+            staff, gaps, short_nights, printed = self.rota(self.EASY, seed, cells_of(before))
+            self.assertEqual((gaps, short_nights), ({}, []))
+            changed = days_changed(before, staff)
+            self.assertEqual(bool(changed), bool(was_short))
+            # Each one is put right by two people swapping the open and the close of one day.
+            self.assertLessEqual(len(changed), 2 * len(was_short))
+            self.assertEqual("CHANGES to the rota given out" in printed, bool(was_short))
+            most = max(most, len(was_short))
+        self.assertGreater(most, 1)
+
+    def test_never_more_than_there_have_to_be(self):
+        # Small random cafes worked out from nothing, each tried every
+        # possible way: none covers the week as well with fewer short nights.
+        roles = ["barista", "floor", None]
+        dice = random.Random(3)
+        some = none = 0
+        for attempt in range(300):
+            needs = {}
+            while not 3 <= sum(count for need in needs.values() for count in need.values()) <= 7:
+                needs = {(day, shift): {dice.choice(roles): dice.randint(1, 2)}
+                         for day in WEEK[:3] for shift in ("open", "close") if dice.random() < 0.7}
+            short_first = [({(day, "close") for day in WEEK[:3]}, None)] * dice.randint(0, 1)
+            staff = {}
+            for n in range(dice.randint(2, 3)):
+                off = {time for time in needs if dice.random() < 0.15}
+                staff[f"P{n}"] = rota.Person(f"P{n}", dice.sample(roles[:2], dice.randint(1, 2)),
+                                             dice.randint(1, 3), off)
+            nights = rota.ShortNights(**dict(self.NIGHTS, already=set(dice.sample(list(staff), 1))))
+            gaps = rota.make_rota(needs, staff, random.Random(attempt), short_first, nights=nights)
+            check_rules(self, needs, staff, gaps)
+            got, best = how_good_and_how_good_it_could_be(needs, staff, short_first, {}, False, nights)
+            self.assertEqual(got[:2], best[:2], f"attempt {attempt}")
+            self.assertFalse(nights.cut_short)
+            some += got[1] < 0
+            none += got[1] == 0
+        self.assertGreater(min(some, none), 40)
+
+    def test_says_so_if_it_had_to_stop_looking(self):
+        text = self.EASY.replace("Ann: , max 4", "Ann: , max 4, off mon-fri open")
+        limit = rota.SEARCH_LIMIT
+        self.addCleanup(setattr, rota, "SEARCH_LIMIT", limit)
+        for seed in range(10):
+            before, _, was_short, _ = self.rota(text, seed, minded=False)
+            if not was_short:
+                continue
+            rota.SEARCH_LIMIT = 0
+            staff, gaps, short_nights, printed = self.rota(text, seed, cells_of(before))
+            self.assertEqual((gaps, short_nights), ({}, was_short))
+            self.assertIn("No way round it was found, but there wasn't time to try them all.",
+                          " ".join(printed.split()))
+            rota.SEARCH_LIMIT = limit
+            staff, gaps, short_nights, printed = self.rota(text, seed, cells_of(before))
+            self.assertEqual((gaps, short_nights), ({}, []))
+            return
+        self.fail("no week with a short night to try it on")
 
 
 class Tags(html.parser.HTMLParser):
@@ -1614,7 +1820,8 @@ class CommandLine(unittest.TestCase):
             later = run()
             self.assertEqual(later.returncode, 0, later.stderr)
             changes = later.stdout.split("CHANGES to the rota given out\n\n")[1].split("\n\n")[0]
-            self.assertIn("  Hamza  Mon 7  late floor  ->  off", changes.splitlines())
+            self.assertEqual([line.endswith("->  off") for line in changes.splitlines()
+                              if line.startswith("  Hamza  Mon 7  ")], [True])
             self.assertLessEqual(len(changes.splitlines()), 4)
             self.assertEqual(run().stdout, later.stdout)  # looking doesn't give it out again
             self.assertEqual(run("--given-out").stdout, later.stdout)
@@ -1624,6 +1831,37 @@ class CommandLine(unittest.TestCase):
             other = subprocess.run([sys.executable, os.path.join(HERE, "rota.py"), cafe, "--week", "2026-12-14"],
                                    capture_output=True, text=True, cwd=elsewhere)
             self.assertNotIn("given out", other.stdout)
+
+    def test_nobody_opens_after_closing_even_from_one_week_into_the_next(self):
+        with open(EXAMPLE, encoding="utf-8") as file:
+            text = file.read()
+        with tempfile.TemporaryDirectory() as folder:
+            cafe = os.path.join(folder, "cafe.txt")
+            with open(cafe, "w", encoding="utf-8") as file:
+                file.write(text)
+
+            def who_is_on(*args):
+                """For each shift of the week in turn, the names on it."""
+                result = subprocess.run([sys.executable, os.path.join(HERE, "rota.py"), cafe, *args],
+                                        capture_output=True, text=True, cwd=folder)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("No other way", result.stdout)
+                lines = result.stdout.split("BY DAY\n")[1].splitlines()
+                return [set(line.replace(",", " ").split()) - {"early", "late"}
+                        for line in lines if " early " in line or " late " in line]
+
+            for monday in ("2026-12-07", "2026-12-14", "2026-12-21"):
+                week = who_is_on("--week", monday)
+                self.assertEqual(len(week), 14)
+                for late, early in zip(week[1::2], week[2::2]):
+                    self.assertEqual(late & early, set(), monday)
+
+            # Femi is on the late on Sunday 13th. Left to itself the next week
+            # starts with Femi on the early, but not once the 13th's has gone out.
+            monday_early = who_is_on("--week", "2026-12-14")[0]
+            sunday_late = who_is_on("--week", "2026-12-07", "--given-out")[-1]
+            self.assertEqual(sunday_late & monday_early, {"Femi"})
+            self.assertEqual(sunday_late & who_is_on("--week", "2026-12-14")[0], set())
 
     def test_bad_file_gives_a_plain_message(self):
         result = subprocess.run([sys.executable, os.path.join(HERE, "rota.py"), "no-such-file.txt"],

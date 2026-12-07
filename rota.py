@@ -11,6 +11,8 @@
 The rules:
   * every shift gets the people it needs, each doing a job they can do
   * nobody works when they are off, twice in one day, or more than their max
+  * nobody opens the morning after they closed, unless the week can't be
+    covered as well any other way
   * anyone listed under [fixed shifts] is on that shift, and it changes as
     little as possible of the rota the week would otherwise have had
   * shifts are shared out so everyone gets a similar fraction of their max
@@ -46,12 +48,24 @@ from pathlib import Path
 DEFAULT_FILE = "cafe.txt"
 SHEET_FILE = "rota.html"
 DEFAULT_MAX_SHIFTS = 5  # for staff whose line has no "max"
+SEARCH_LIMIT = 3000  # see keep_what_we_can
 DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 SECTIONS = ["shifts", "needs", "staff", "time off", "fixed shifts", "if short"]
 
 # One person needed on one shift. `role` is None when anyone will do;
 # `number` tells apart two people needed for the same job on the same shift.
 Slot = namedtuple("Slot", "day shift role number")
+
+
+@dataclass
+class ShortNights:
+    """What a short night is: a close, then the open of the next morning."""
+    close: str  # the last shift of the day
+    open: str  # the first
+    monday: date  # the first day of the week
+    already: set  # the names of those who closed the day before it
+    # Set by make_rota if it had to stop before trying every way of avoiding them.
+    cut_short: bool = False
 
 
 @dataclass
@@ -423,7 +437,7 @@ def changes_since(given_out, week, staff):
 
 # ---------------------------------------------------------------- working out the rota
 
-def make_rota(needs, staff, shuffle, short_first=(), given_out=None):
+def make_rota(needs, staff, shuffle, short_first=(), given_out=None, nights=None):
     """Fill each person's .slots and return the gaps.
 
     The gaps are {slot nobody could cover: the people whose doing one shift
@@ -435,6 +449,9 @@ def make_rota(needs, staff, shuffle, short_first=(), given_out=None):
     as little as possible to fit the needs and staff as they are now.
     Otherwise it is worked out from nothing, and any fixed shifts are put
     into it, again changing as little as possible. See keep_what_we_can.
+
+    `nights` is a ShortNights if nobody should open the morning after they
+    closed. That gives way only to covering the week as well as it can be.
     """
     people = [person for person in staff.values() if person.max_shifts > 0]
     shuffle.shuffle(people)
@@ -451,19 +468,67 @@ def make_rota(needs, staff, shuffle, short_first=(), given_out=None):
     slots.sort(key=matters.get, reverse=True)  # slots that tie stay in their shuffled order
     if before is None and any(person.fixed for person in staff.values()):
         unfixed = [replace(person, fixed={}, slots=[]) for person in people]
-        share_out(unfixed, slots)
-        before = {person.name: {slot.day: (slot.shift, slot.role) for slot in person.slots}
-                  for person in unfixed}
+        share_out(unfixed, slots, matters, nights)
+        before = had_by(unfixed)
     if before is None:
-        share_out(people, slots)
+        share_out(people, slots, matters, nights)
     else:
         only_fixed = [person for person in staff.values() if person.fixed and person not in people]
-        keep_what_we_can(people + only_fixed, slots, matters, before)
+        keep_what_we_can(people + only_fixed, slots, matters, before, nights)
         for person in people:
             person.limit = max(person.max_shifts, len(person.slots))
     can_do = {slot: [person for person in people if can_work(person, slot)] for slot in slots}
     taken = {slot for person in staff.values() for slot in person.slots}
     return {gap: extra_shift_would_cover(gap, people, can_do) for gap in slots if gap not in taken}
+
+
+def short_nights_of(shifts, week, given_out_before=None):
+    """The ShortNights for a week, or None if there is only one shift a day.
+
+    The first shift listed is taken to be the first of the day and the last
+    the last. `given_out_before` is the rota given out for the week before,
+    if there was one: whoever closed its Sunday shouldn't open this Monday.
+    """
+    if len(shifts) < 2:
+        return None
+    first, *_, last = shifts
+    sunday = week[0] - timedelta(days=1)
+    already = {name for name, days in (given_out_before or {}).items()
+               if days.get(sunday, ("",))[0] == last}
+    return ShortNights(last, first, week[0], already)
+
+
+def had_by(people):
+    """A rota as {name: {date: (shift, job)}}."""
+    return {person.name: {slot.day: (slot.shift, slot.role) for slot in person.slots}
+            for person in people}
+
+
+def short_night(person, slot, nights, without=None):
+    """Whether taking this slot would have them open the morning after closing.
+
+    `without` is a slot of theirs to leave out, because they'd be giving it up.
+    """
+    if nights is None:
+        return False
+    if slot.shift == nights.open:
+        if slot.day == nights.monday and person.name in nights.already:
+            return True
+        other = (slot.day - timedelta(days=1), nights.close)
+    elif slot.shift == nights.close:
+        other = (slot.day + timedelta(days=1), nights.open)
+    else:
+        return False
+    return any((held.day, held.shift) == other for held in person.slots if held is not without)
+
+
+def short_nights_in(staff, nights):
+    """[(person, the date they close before opening the next morning)], in staff and date order."""
+    if nights is None:
+        return []
+    return [(person, slot.day - timedelta(days=1))
+            for person in staff.values() for slot in sorted(person.slots)
+            if slot.shift == nights.open and short_night(person, slot, nights)]
 
 
 def can_work(person, slot):
@@ -517,14 +582,20 @@ def how_much_each_matters(slots, short_first, already_short=()):
     return {slot: give_up(slot) for slot in slots}
 
 
-def share_out(people, slots):
-    """Give the slots out from nothing, those that matter most first, then share them fairly."""
+def share_out(people, slots, matters, nights=None):
+    """Give the slots out from nothing, those that matter most first, then share them fairly.
+
+    In between, short nights are taken out wherever the week can be covered
+    as well without them, and the sharing out doesn't bring any back.
+    """
     for person in people:
         person.limit = person.max_shifts
     can_do = {slot: [person for person in people if can_work(person, slot)] for slot in slots}
     for slot in slots:
-        place(slot, can_do, set())
-    even_out(people, can_do)
+        place(slot, can_do, set(), nights) or place(slot, can_do, set())
+    if short_nights_in({person.name: person for person in people}, nights):
+        keep_what_we_can(people, slots, matters, had_by(people), nights)
+    even_out(people, can_do, nights)
 
 
 def busyness(person):
@@ -544,34 +615,36 @@ def in_the_way(person, slot):
             or [held for held in person.slots if held.day not in person.fixed])
 
 
-def place(slot, can_do, tried):
+def place(slot, can_do, tried, nights=None):
     """Give the slot to someone, reshuffling other people's slots if that's what it takes.
 
     Reshuffling means: someone who could do this slot hands one of theirs to
     somebody else, who may in turn hand one on, and so on. Following every
     such chain is what guarantees a gap is only reported when no arrangement
     could fill it. `tried` stops the chain going round in circles.
+
+    Given `nights`, nobody is handed a slot that would make a short night for them.
     """
     tried.add(slot)
     choices = sorted(can_do[slot], key=busyness)
     for person in choices:
-        if free_for(person, slot):
+        if free_for(person, slot) and not short_night(person, slot, nights):
             person.slots.append(slot)
             return True
     for person in choices:
         for other in in_the_way(person, slot):
-            if other in tried:
+            if other in tried or short_night(person, slot, nights, without=other):
                 continue
             person.slots.remove(other)
             person.slots.append(slot)
-            if place(other, can_do, tried):
+            if place(other, can_do, tried, nights):
                 return True
             person.slots.remove(slot)
             person.slots.append(other)
     return False
 
 
-def even_out(people, can_do):
+def even_out(people, can_do, nights=None):
     """Move shifts between people until nobody's share can be made fairer.
 
     Fair means everyone working as near as possible to the same fraction of
@@ -579,6 +652,9 @@ def even_out(people, can_do):
     it as fair and favours whoever is earlier in this week's shuffle, so it
     always finishes. That tie-break is what changes, week to week, who gets
     the odd shift more or less.
+
+    Given `nights`, no move may make a short night for anyone, so the week
+    is as fair as it can be made without one.
     """
     luck = {person.name: -n for n, person in enumerate(people)}
     moved = True
@@ -592,11 +668,11 @@ def even_out(people, can_do):
                         - (2 * len(taker.slots) + 1) * giver.max_shifts)
                 if (giver is not taker and len(taker.slots) < taker.max_shifts
                         and (gain > 0 or gain == 0 and luck[taker.name] > luck[giver.name])
-                        and move_a_shift(giver, taker, people, can_do)):
+                        and move_a_shift(giver, taker, people, can_do, nights)):
                     moved = True
 
 
-def move_a_shift(giver, taker, people, can_do):
+def move_a_shift(giver, taker, people, can_do, nights=None):
     """Leave the giver with one shift fewer and the taker with one more; say whether it could be done.
 
     The taker need not be able to do any of the giver's shifts: others may
@@ -609,7 +685,7 @@ def move_a_shift(giver, taker, people, can_do):
     done = False
     for slot in list(giver.slots):
         giver.slots.remove(slot)
-        done = place(slot, can_do, set())
+        done = place(slot, can_do, set(), nights)
         if done:
             break
         giver.slots.append(slot)
@@ -636,7 +712,7 @@ def extra_shift_would_cover(gap, people, can_do):
     return helpers
 
 
-def keep_what_we_can(people, slots, matters, before):
+def keep_what_we_can(people, slots, matters, before, nights=None):
     """Give everyone their .slots, changing the rota `before` as little as possible.
 
     `before` is {name: {date: (shift, job)}}: the rota given out, or else
@@ -648,28 +724,40 @@ def keep_what_we_can(people, slots, matters, before):
       2. covered as well as it can then be, by the same measure as ever:
          no slot is a gap that could be filled without emptying one that
          matters as much or more
-      3. with nobody newly over their max who needn't be. Only someone with
+      3. with as few short nights as possible, if `nights` says what one is
+      4. with nobody newly over their max who needn't be. Only someone with
          a fixed shift can be over, and only by keeping the other shifts
          they had: that is what makes a fixed shift an extra one when the
          week would be worse covered without it
-      4. of all the rotas like that, the one where the fewest days change
+      5. of all the rotas like that, the one where the fewest days change
          for anybody: a day counts as changed if they work a different
          shift or job on it, or work it instead of being off, or the other
          way round
-      5. if that still leaves a choice, with people's numbers of shifts as
+      6. if that still leaves a choice, with people's numbers of shifts as
          near as possible to what they were, so that someone who loses a
          shift is the one to pick up a shift that comes free
 
     Shifts are not evened out again afterwards: that would move people.
 
-    This is a cheapest-flow problem. A unit flows from START through a
-    person, one of their days and a slot to END when that person takes that
-    slot. Each thing in the list is worth more than everything below it put
-    together: a fixed shift, then covering a slot (more the more the slot
-    matters), then a shift over someone's max, then a changed day, then a
-    shift more or fewer than someone had. The cheapest flow is found a unit
-    at a time, each along the cheapest route left, which may undo part of
-    an earlier one.
+    Leaving short nights aside, this is a cheapest-flow problem. A unit
+    flows from START through a person, one of their days and a slot to END
+    when that person takes that slot. Each thing in the list is worth more
+    than everything below it put together: a fixed shift, then covering a
+    slot (more the more the slot matters), then a shift over someone's max,
+    then a changed day, then a shift more or fewer than someone had. The
+    cheapest flow is found a unit at a time, each along the cheapest route
+    left, which may undo part of an earlier one.
+
+    A short night is two slots going to one person, which a flow can't
+    price. So the cheapest flow is found without them, and if someone in it
+    has a short night there are three things to try: they can't have the
+    open, or they can't have the close, or the short night is allowed and
+    counted. Each is the same problem again with one arc fewer or one short
+    night more, so everything is tried that way, giving up on a line as soon
+    as it costs more than the best rota found so far. That can take a very
+    long time in a week with a great many of them, so after SEARCH_LIMIT
+    tries it stops, says so in nights.cut_short, and the rota is the best of
+    those tried, which may not be the best there is.
     """
     START, END = 0, 1
     arcs = [[], []]  # per node, its arcs: [to, room left, cost, where the arc back is]
@@ -678,8 +766,8 @@ def keep_what_we_can(people, slots, matters, before):
         arcs.append([])
         return len(arcs) - 1
 
-    def arc(a, b, cost):
-        arcs[a].append([b, 1, cost, len(arcs[b])])
+    def arc(a, b, cost, room=1):
+        arcs[a].append([b, room, cost, len(arcs[b])])
         arcs[b].append([a, 0, -cost, len(arcs[a]) - 1])
 
     # No more than len(slots) units flow, so each of these outweighs all the
@@ -690,14 +778,15 @@ def keep_what_we_can(people, slots, matters, before):
     shift_more_or_fewer = 1
     changed_day = 2 * len(slots) + 1
     over_max = changed_day * (2 * len(slots) + 1)
-    worth = {score: over_max * step ** (n + 1) for n, score in enumerate(scores)}
-    fixed_worth = over_max * step ** (len(scores) + 1)
+    a_short_night = over_max * step
+    worth = {score: a_short_night * step ** (n + 1) for n, score in enumerate(scores)}
+    fixed_worth = a_short_night * step ** (len(scores) + 1)
 
     slot_nodes = {}
     for slot in slots:
         slot_nodes[slot] = node()
         arc(slot_nodes[slot], END, -worth[matters[slot]])
-    taking = []  # (person, slot, the arc that is used up if they take it)
+    taking = []  # (person, slot, where the arc is that is used up if they take it)
     for person in people:
         had = before.get(person.name, {})
         most = person.max_shifts
@@ -720,12 +809,15 @@ def keep_what_we_can(people, slots, matters, before):
                 cost = 0 if slot.day in had else changed_day
             if slot.day in person.fixed:
                 cost -= fixed_worth
+            if nights and (slot.day, slot.shift) == (nights.monday, nights.open) and person.name in nights.already:
+                cost += a_short_night  # they closed the night before the week starts
             arc(days[slot.day], slot_nodes[slot], cost)
-            taking.append((person, slot, arcs[days[slot.day]][-1]))
+            taking.append((person, slot, days[slot.day], len(arcs[days[slot.day]]) - 1))
 
-    while True:
-        cost, came_by = {START: 0}, {}
-        waiting, is_waiting = deque([START]), {START}
+    def cheapest_way(arcs, start, end):
+        """(what sending a unit from start to end costs, the arcs to send it along), cheapest there is."""
+        cost, came_by = {start: 0}, {}
+        waiting, is_waiting = deque([start]), {start}
         while waiting:
             a = waiting.popleft()
             is_waiting.discard(a)
@@ -736,20 +828,88 @@ def keep_what_we_can(people, slots, matters, before):
                     if b not in is_waiting:
                         waiting.append(b)
                         is_waiting.add(b)
-        if cost.get(END, 0) >= 0:
-            break
-        b = END
-        while b != START:
-            a, this = came_by[b]
+        way, b = [], end
+        while b != start and b in came_by:
+            b, this = came_by[b]
+            way.append(this)
+        return cost.get(end, 0), way
+
+    def send(arcs, way):
+        for this in way:
             this[1] -= 1
-            arcs[b][this[3]][1] += 1
-            b = a
+            arcs[this[0]][this[3]][1] += 1
+
+    total = units = 0
+    while True:
+        cost, way = cheapest_way(arcs, START, END)
+        if cost >= 0:
+            break
+        send(arcs, way)
+        total += cost
+        units += 1
+
+    if nights:
+        # From here on a unit taken off one slot must be able to go anywhere
+        # or nowhere. These arcs let it: round from END to START to start
+        # again, or back from START to END if it is better not sent at all.
+        arc(END, START, 0, room=len(slots))
+        send(arcs, [arcs[END][-1]] * units)
+        theirs = {}  # (name, date, shift) -> where the arcs are for them taking a slot on it
+        for person, slot, a, n in taking:
+            theirs.setdefault((person.name, slot.day, slot.shift), []).append((a, n))
+
+        def short_nights(arcs):
+            """[(name, date of the close)] for each short night there is in a flow."""
+            on = {(person.name, slot.day): slot.shift for person, slot, a, n in taking if taken(arcs, a, n)}
+            return [(name, day) for (name, day), shift in on.items()
+                    if shift == nights.close and on.get((name, day + timedelta(days=1))) == nights.open]
+
+        def without(arcs, total, name, day, shift):
+            """(a copy of a flow, what it costs) once they can't have that shift and it is the cheapest again."""
+            arcs = [[list(this) for this in node] for node in arcs]
+            for a, n in theirs.get((name, day, shift), []):
+                this = arcs[a][n]
+                back = arcs[this[0]][this[3]]
+                was_taken = taken(arcs, a, n)
+                this[1] = back[1] = 0
+                if was_taken:  # the unit that went along it goes the cheapest other way
+                    cost, way = cheapest_way(arcs, a, this[0])
+                    send(arcs, way)
+                    total += cost - this[2]
+            return arcs, total
+
+        best = [total + a_short_night * len(short_nights(arcs)), arcs]  # allowing every one there is
+        tried = set()
+
+        def search(arcs, total, barred, allowed):
+            if total + a_short_night * len(allowed) >= best[0] or (barred, allowed) in tried:
+                return
+            tried.add((barred, allowed))
+            left = [night for night in short_nights(arcs) if night not in allowed]
+            if not left:
+                best[:] = total + a_short_night * len(allowed), arcs
+            elif len(tried) > SEARCH_LIMIT:
+                nights.cut_short = True
+            else:
+                name, day = left[0]
+                for bar in ((name, day + timedelta(days=1), nights.open), (name, day, nights.close)):
+                    search(*without(arcs, total, *bar), barred | {bar}, allowed)
+                search(arcs, total, barred, allowed | {(name, day)})
+
+        search(arcs, total, frozenset(), frozenset())
+        arcs = best[1]
 
     for person in people:
         person.slots = []
-    for person, slot, this in taking:
-        if not this[1]:
+    for person, slot, a, n in taking:
+        if taken(arcs, a, n):
             person.slots.append(slot)
+
+
+def taken(arcs, a, n):
+    """Whether the arc at arcs[a][n] has its unit going along it (and hasn't been taken away)."""
+    b, room, _, back = arcs[a][n]
+    return not room and arcs[b][back][1] == 1
 
 
 # ---------------------------------------------------------------- printing
@@ -792,7 +952,7 @@ def by_day(week, shifts, needs, staff, gaps):
     return jobs, rows
 
 
-def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout, given_out=None):
+def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout, given_out=None, nights=None):
     # Each cell is a list of lines: the shift, then the job if the need named one.
     headers = [""] + [short(day) for day in week] + ["Shifts"]
     rows = []
@@ -830,6 +990,11 @@ def print_rota(week, shifts, needs, staff, gaps, out=sys.stdout, given_out=None)
         if over > 0:
             print(textwrap.fill(f"{person.name} is on {len(person.slots)} shifts, {over} over max, "
                                 "counting what is under [fixed shifts].", 78), file=out)
+    for person, day in short_nights_in(staff, nights):
+        why = ("No way round it was found, but there wasn't time to try them all."
+               if nights.cut_short else "No other way covers the week as well.")
+        print(textwrap.fill(f"{person.name}: {short(day)} {nights.close} then "
+                            f"{short(day + timedelta(days=1))} {nights.open}. {why}", 78), file=out)
 
     jobs, day_rows = by_day(week, shifts, needs, staff, gaps)
     table = [["", ""] + [role or "anyone" for role in jobs]]
@@ -1140,13 +1305,16 @@ def main():
 
     week = week_containing(args.week or next_monday(date.today()))
     kept_in = given_out_file(args.file, week)
+    week_before = week_containing(week[0] - timedelta(days=1))
     try:
         shifts, needs, staff, short_first = read_cafe_file(args.file, week)
         given_out = read_given_out(kept_in, week)
+        before_that = read_given_out(given_out_file(args.file, week_before), week_before)
     except Problem as problem:
         sys.exit(f"rota: {problem}")
-    gaps = make_rota(needs, staff, random.Random(f"{week[0]} {args.variant}"), short_first, given_out)
-    print_rota(week, shifts, needs, staff, gaps, given_out=given_out)
+    nights = short_nights_of(shifts, week, before_that)
+    gaps = make_rota(needs, staff, random.Random(f"{week[0]} {args.variant}"), short_first, given_out, nights)
+    print_rota(week, shifts, needs, staff, gaps, given_out=given_out, nights=nights)
     if args.given_out:
         write_given_out(kept_in, week, staff)
         print(f"\nRemembered as given out, in {kept_in.name}", file=sys.stderr)
